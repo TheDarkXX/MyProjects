@@ -159,10 +159,9 @@
     const rawOrderStatus = String(ord?.order_status ?? rec?.order_status ?? rec?.status ?? '').trim();
     const rawConvStatus = String(rec?.conversion_status ?? ord?.conversion_status ?? ord?.aff_status ?? rec?.aff_status ?? '').trim();
     const isCancelled =
-      /cancel|invalid|ยกเลิก|unpaid/i.test(rawOrderStatus) ||
+      /cancel|invalid|ยกเลิก/i.test(rawOrderStatus) ||
       /cancel|invalid|ยกเลิก/i.test(rawConvStatus) ||
-      rawConvStatus === '3' ||
-      rawConvStatus === '4';
+      rawConvStatus === '3';
     const isCompleted =
       !isCancelled &&
       (/complet|สำเร็จ/i.test(rawOrderStatus) || /complet|สำเร็จ/i.test(rawConvStatus) || rawConvStatus === '2');
@@ -283,9 +282,18 @@
               const iid = String(it.item_id || it.itemId || '0').trim();
               const mid = String(it.model_id || it.modelId || '').trim();
               if (!oid) continue;
-              const commRaw =
-                it.net_commission ?? it.item_commission ?? it.total_commission ??
-                ord.estimated_total_commission ?? ord.net_commission ?? rec.estimated_total_commission ?? 0;
+              const singleItemOrder = items.length === 1;
+              const commCandidates = [
+                it.net_commission,
+                it.total_commission,
+                it.item_total_commission,
+                it.item_commission,
+                (Number(it.shopee_commission || 0) || 0) + (Number(it.seller_commission || 0) || 0),
+                ...(singleItemOrder
+                  ? [ord.net_commission, ord.estimated_total_commission, rec.net_commission, rec.estimated_total_commission]
+                  : [])
+              ].map((v) => normalizeShopeeMoney(v, { microScale: true }));
+              const bestComm = Math.max(0, ...commCandidates);
               const meta = normalizeShopeeOrderMeta(rec, ord, it, subIds);
               const key = `${oid}|${iid}|${mid}|${subIds.subId2}`;
               interceptedReportBucket.conversions.set(key, {
@@ -307,7 +315,7 @@
                 affStatus: meta.affStatus,
                 isCancelled: meta.isCancelled,
                 ...subIds,
-                netComm: normalizeShopeeMoney(commRaw, { microScale: true }),
+                netComm: bestComm,
                 clickTime: normalizeShopeeTimestamp(rec.click_time || ord.click_time),
                 purchaseAt: normalizeShopeeTimestamp(rec.purchase_time || ord.purchase_time || ord.checkout_time)
               });
