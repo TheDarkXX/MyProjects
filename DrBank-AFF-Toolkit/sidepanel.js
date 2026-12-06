@@ -343,12 +343,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (camp?.ok && camp.by_account) {
           const drb = camp.by_account.drb || {};
           const nam = camp.by_account.nam || {};
+          const ash = camp.by_account.ash || {};
           const zeroCnt = Number(camp.diagnostics?.zero_comm_active_orders || 0);
           const drbRange = drb.date_min && drb.date_max ? `${drb.date_min.slice(5)}..${drb.date_max.slice(5)}` : '-';
           const namRange = nam.date_min && nam.date_max ? `${nam.date_min.slice(5)}..${nam.date_max.slice(5)}` : '-';
+          const ashRange = ash.date_min && ash.date_max ? `${ash.date_min.slice(5)}..${ash.date_max.slice(5)}` : '-';
           const hLines = [
             `• <b>DRB</b>: ${Number(drb.clicks || 0).toLocaleString()} คลิก · ${drb.orders || 0} ออเดอร์ · ฿${Number(drb.comm || 0).toFixed(2)} (${drbRange})`,
             `• <b>Namcha</b>: ${Number(nam.clicks || 0).toLocaleString()} คลิก · ${nam.orders || 0} ออเดอร์ · ฿${Number(nam.comm || 0).toFixed(2)} (${namRange})`,
+            `• <b>Ashira</b>: ${Number(ash.clicks || 0).toLocaleString()} คลิก · ${ash.orders || 0} ออเดอร์ · ฿${Number(ash.comm || 0).toFixed(2)} (${ashRange})`,
             `• รวมแคมเปญ: <b>฿${Number(camp.total_comm || 0).toFixed(2)}</b> · GMV ฿${Number(camp.total_gmv || 0).toLocaleString()} · CR ${Number(camp.cr_pct || 0).toFixed(2)}%`
           ];
           if (zeroCnt > 0) {
@@ -1958,7 +1961,7 @@ async function syncSingleSpyRowToServer(idx) {
     if (ns.evaluateSpyGate(row).pass) {
       ns.showToast(`☁️ ส่งขึ้นเว็บ Spy Pool สำเร็จ (${row.spy_sub_id2 || row.item_id})!`);
     } else {
-      ns.showToast(`🗂️ บันทึกลง Reject Log บนเว็บแล้ว (${row.spy_sub_id2 || row.item_id})`);
+      ns.showToast(`🔴 ☁️ เก็บเข้า Spy DB แล้ว (${row.spy_sub_id2 || row.item_id || 'ไฟแดง'} · รอ Swap)`);
     }
   } catch (err) {
     ns.showToast(`❌ ส่งขึ้นเว็บไม่สำเร็จ: ${err?.message || String(err)}`, 'error');
@@ -1998,7 +2001,7 @@ async function syncUnsentSpyRowsToServer() {
     const srvRejected = Number(commitRes?.rejectedCount ?? 0);
     if (progBar) progBar.style.width = '100%';
     if (progTxt) {
-      progTxt.innerHTML = `<span style="color:#15803d;font-weight:800;">☁️ ซิงก์ขึ้นเว็บสำเร็จ ${unsentRows.length} รายการ (ขึ้น Spy Pool ${srvPassed} · Reject Log ${srvRejected})!</span>`;
+      progTxt.innerHTML = `<span style="color:#15803d;font-weight:800;">☁️ เก็บเข้า Spy DB สำเร็จ ${unsentRows.length} รายการ (🟢 ผ่านเกณฑ์ ${srvPassed} · 🔴 ไฟแดง ${srvRejected})!</span>`;
     }
     ns.showToast(`☁️ ซิงก์ขึ้นเว็บสำเร็จ ${unsentRows.length} รายการ!`);
   } catch (err) {
@@ -2037,7 +2040,7 @@ async function rerunSingleSpyRow(idx) {
       return;
     }
     let commitErr = '';
-    if (row.item_id) {
+    if (row.item_id || row.source_reel_url) {
       try {
         await ensureSpyRowsShortLinksAndSave([row]);
       } catch (saveErr) {
@@ -2052,7 +2055,7 @@ async function rerunSingleSpyRow(idx) {
         `✅ ผ่านเกณฑ์ ${row.spy_sub_id2 || row.item_id}: Extra ${row.extraRate}% · ค่าคอม ${ns.formatTHB(row.netComm)} (ขึ้นเว็บแล้ว)`
       );
     } else if (Number(row.price) > 0) {
-      ns.showToast(`🔴 ${g.reason} (บันทึก Reject Log แล้ว)`, 'error');
+      ns.showToast(`🔴 ${g.reason} (เก็บเข้า Spy DB ครบแล้ว · รอ Swap)`, 'error');
     } else {
       ns.showToast(`⚠️ ${row.rateError || 'ยังดึง EXTRACOMM ไม่สำเร็จ (ลองเปิด 🔍 หน้า AFF ↗)'}`, 'error');
     }
@@ -2315,14 +2318,14 @@ async function runSpyReelCollector() {
     if (progBar) progBar.style.width = '100%';
     if (unsyncedCount > 0) {
       if (progTxt) {
-        progTxt.innerHTML = `<span style="color:#d97706;font-weight:800;">⚠️ ขึ้นเว็บแล้ว ${syncedPassCount} ตัว · คัดออก ${syncedRejectCount} ตัว · ยังไม่ขึ้นเว็บ ${unsyncedCount} ตัว (กดปุ่ม ☁️ ส่งขึ้นเว็บทันที)</span>`;
+        progTxt.innerHTML = `<span style="color:#d97706;font-weight:800;">⚠️ เก็บเข้า DB แล้ว ${syncedPassCount + syncedRejectCount} ตัว (🟢 ${syncedPassCount} · 🔴 ${syncedRejectCount}) · ยังไม่ขึ้นเว็บ ${unsyncedCount} ตัว (กดปุ่ม ☁️ ส่งขึ้นเว็บทันที)</span>`;
       }
-      ns.showToast(`⚠️ ขึ้นเว็บแล้ว ${syncedPassCount} ตัว · ยังค้างส่ง ${unsyncedCount} ตัว`, 'error');
+      ns.showToast(`⚠️ เก็บเข้า DB แล้ว ${syncedPassCount + syncedRejectCount} ตัว · ยังค้างส่ง ${unsyncedCount} ตัว`, 'error');
     } else {
       if (progTxt) {
-        progTxt.innerHTML = `<span style="color:#15803d;font-weight:800;">✅ ขึ้นเว็บ Spy Pool แล้ว ${syncedPassCount} ตัว · 🗂️ ลง Reject Log บนเว็บแล้ว ${syncedRejectCount} ตัว!</span>`;
+        progTxt.innerHTML = `<span style="color:#15803d;font-weight:800;">✅ เก็บเข้า Spy DB ครบแล้ว ${syncedPassCount + syncedRejectCount} ตัว (🟢 ผ่านเกณฑ์ ${syncedPassCount} · 🔴 ไฟแดงรอ Swap ${syncedRejectCount})!</span>`;
       }
-      ns.showToast(`🎉 Collect เสร็จ! ขึ้นเว็บ ${syncedPassCount} ตัว (ลง Reject Log ${syncedRejectCount} ตัว)`);
+      ns.showToast(`🎉 Collect เสร็จ! เก็บเข้า DB ครบ ${syncedPassCount + syncedRejectCount} ตัว (🟢 ${syncedPassCount} · 🔴 ${syncedRejectCount})`);
     }
     if (sumStrip) sumStrip.hidden = false;
   } catch (err) {
@@ -2349,6 +2352,7 @@ function renderSpyCollectorResults(items = []) {
   if (!listEl) return;
 
   let syncedPassCount = 0;
+  let syncedFailCount = 0;
   let localPassUnsyncedCount = 0;
   let failCount = 0;
   let noTagCount = 0;
@@ -2362,6 +2366,7 @@ function renderSpyCollectorResults(items = []) {
     if (!r.item_id) {
       noTagCount++;
       retryNeedCount++;
+      if (r.serverSynced) syncedFailCount++;
     } else {
       if (!r.confirmedNoExtra && (!r.rateChecked || Boolean(r.rateError) || Number(r.price) <= 0)) {
         retryNeedCount++;
@@ -2374,15 +2379,17 @@ function renderSpyCollectorResults(items = []) {
         }
       } else {
         failCount++;
+        if (r.serverSynced) syncedFailCount++;
       }
     }
   });
 
   if (sumStrip) {
     sumStrip.hidden = items.length === 0;
+    const syncedTotal = syncedPassCount + syncedFailCount;
     setText(
       'drb-spy-summary-text',
-      `รวม ${items.length} คลิป · ☁️ ขึ้นเว็บแล้ว ${syncedPassCount}${localPassUnsyncedCount > 0 ? ` (⚠️ รอส่งขึ้นเว็บ ${localPassUnsyncedCount})` : ''} · 🗂️ คัดออก ${failCount}${noTagCount > 0 ? ` · ⚠️ ไร้ตะกร้า ${noTagCount}` : ''}`
+      `รวม ${items.length} คลิป · ☁️ เก็บเข้า DB ${syncedTotal} (🟢 ผ่านเกณฑ์ ${syncedPassCount} · 🔴 ไฟแดง ${syncedFailCount})${localPassUnsyncedCount > 0 ? ` · ⚠️ รอส่ง ${localPassUnsyncedCount}` : ''}${noTagCount > 0 ? ` · ⚠️ ไร้ตะกร้า ${noTagCount}` : ''}`
     );
   }
   if (syncUnsentBtn) {
@@ -2415,25 +2422,25 @@ function renderSpyCollectorResults(items = []) {
       } else if (!hasItem) {
         if (isSynced) {
           bannerLeft = r.competitor_short_url
-            ? '⚠️ แกะรหัสสินค้าไม่ได้ — 🗂️ ลง Reject Log บนเว็บแล้ว'
-            : '⚠️ ไม่พบป้ายตะกร้า — 🗂️ ลง Reject Log บนเว็บแล้ว';
+            ? '⚠️ แกะรหัสสินค้าไม่ได้ — ☁️ เก็บเข้า Spy DB แล้ว (ไฟแดง)'
+            : '⚠️ ไม่พบป้ายตะกร้า — ☁️ เก็บเข้า Spy DB แล้ว (ไฟแดง)';
         } else {
           bannerLeft = r.competitor_short_url
-            ? '⚠️ พบตะกร้าแต่แกะรหัสสินค้าไม่ได้ (ยังไม่ส่ง Log ขึ้นเว็บ)'
-            : '⚠️ ไม่พบป้ายตะกร้า Shopee (ยังไม่ส่ง Log ขึ้นเว็บ)';
+            ? '⚠️ พบตะกร้าแต่แกะรหัสสินค้าไม่ได้ (ยังไม่ส่งเข้า Spy DB)'
+            : '⚠️ ไม่พบป้ายตะกร้า Shopee (ยังไม่ส่งเข้า Spy DB)';
         }
       } else if (!r.rateChecked && r.netComm <= 0 && r.extraRate <= 0) {
         bannerLeft = '⏳ กำลังดึงเรท Social Media...';
       } else if (isPass) {
         if (isSynced) {
-          bannerLeft = `🟢 ☁️ ขึ้นเว็บ Spy Pool แล้ว! (${r.spy_sub_id2 || 'Synced'})`;
+          bannerLeft = `🟢 ☁️ เก็บเข้า Spy DB แล้ว! (${r.spy_sub_id2 || 'Synced'})`;
         } else {
           bannerLeft = '🟡 เช็กเรทผ่านเกณฑ์แล้ว — ⚠️ ยังไม่ได้ส่งขึ้นเว็บ (กด ☁️ ส่งขึ้นเว็บ)';
         }
       } else {
         bannerLeft = isSynced
-          ? `🔴 ${gate.reason} — 🗂️ บันทึก Reject Log บนเว็บแล้ว`
-          : `🔴 ${gate.reason} — ⚠️ ยังไม่ได้ส่ง Log ขึ้นเว็บ`;
+          ? `🔴 ${gate.reason} — ☁️ เก็บเข้า Spy DB แล้ว (รอ Swap)`
+          : `🔴 ${gate.reason} — ⚠️ ยังไม่ได้ส่งเข้า Spy DB`;
       }
 
       const sub2Badge = escHtml(r.spy_sub_id2 || `SPY#${i + 1}`);
@@ -2442,7 +2449,7 @@ function renderSpyCollectorResults(items = []) {
         ? `<button type="button" class="sp-ghost-sm-btn spy-copy-link-btn" data-link="${escHtml(r.shortLink)}" title="คลิกเพื่อคัดลอกลิงก์ s.shopee.co.th ของเรา">🔗 ${escHtml(r.shortLink)}</button>`
         : !hasItem && r.competitor_short_url
           ? `<button type="button" class="sp-ghost-sm-btn spy-open-url-btn" data-url="${escHtml(r.competitor_short_url)}" title="เปิดลิงก์ตะกร้าที่พบในคลิป">🛒 ${escHtml(r.competitor_short_url)} ↗</button>`
-          : `<span style="font-size:11px;color:var(--sp-text-3);">${!hasItem ? 'ไม่มีลิงก์สินค้า' : (!isPass && r.rateChecked ? '🚫 ไม่เจนลิงก์ (คัดออก)' : '⏳ รอเจนลิงก์...')}</span>`;
+          : `<span style="font-size:11px;color:var(--sp-text-3);">${!hasItem ? 'ไม่มีลิงก์สินค้า' : (!isPass && r.rateChecked ? '🚫 ไม่เจนลิงก์ (ไฟแดง · รอ Swap)' : '⏳ รอเจนลิงก์...')}</span>`;
 
       const activeItemId = r.target_item_id || r.item_id || '';
       const affUrl = activeItemId ? `https://affiliate.shopee.co.th/offer/product_offer/${activeItemId}` : '';
@@ -2473,7 +2480,7 @@ function renderSpyCollectorResults(items = []) {
           ? `<span style="background:rgba(59,130,246,0.16);color:#2563eb;padding:1px 6px;border-radius:999px;font-weight:800;">💎 Grade B</span>`
           : gate.grade === 'PASS_WARN'
           ? `<span style="background:rgba(245,158,11,0.16);color:#d97706;padding:1px 6px;border-radius:999px;font-weight:700;">⚠️ WARN</span>`
-          : `<span style="background:rgba(220,38,38,0.16);color:#dc2626;padding:1px 6px;border-radius:999px;font-weight:800;">🚫 ตัดทิ้ง</span>`;
+          : `<span style="background:rgba(220,38,38,0.16);color:#dc2626;padding:1px 6px;border-radius:999px;font-weight:800;">🔴 ไฟแดง</span>`;
 
       const swapBadgeHtml = r.swap
         ? `<span style="background:rgba(139,92,246,0.16);color:#7c3aed;padding:1px 6px;border-radius:999px;font-weight:700;">🔄 สลับร้านแล้ว</span>`
@@ -3172,7 +3179,14 @@ async function runFamilyExpressEnqueue() {
       const subId2 = `${guard.pageMeta.prefix}1611f${seqStr}`;
       nextSeq += 1;
 
-      const productUrl = d.cleanUrl || (resolvedShopId ? `https://shopee.co.th/product/${resolvedShopId}/${itemId}` : cleanUrl);
+      const safeOfferUrl =
+        typeof d.cleanUrl === 'string' && /^https:\/\/shopee\.co\.th\//i.test(d.cleanUrl.trim())
+          ? d.cleanUrl.trim()
+          : '';
+      const productUrl =
+        resolvedShopId && itemId
+          ? `https://shopee.co.th/product/${resolvedShopId}/${itemId}`
+          : safeOfferUrl || cleanUrl;
       if (progTxt) progTxt.textContent = `⏳ [${i + 1}/${items.length}] เจนลิงก์ s.shopee.co.th (${subId2})...`;
       const batchRes = await ns.sendMessage('BATCH_GENERATE_AFF_SHORTLINKS', {
         items: [
@@ -3189,9 +3203,31 @@ async function runFamilyExpressEnqueue() {
           }
         ]
       });
-      const shortLink = batchRes?.items?.[0]?.short_link || '';
+      if (batchRes?.securityCheck || batchRes?.accountMismatch) {
+        throw new Error(batchRes.error || `บัญชีหรือด่านตรวจ Shopee มีปัญหาสำหรับ ${itemId}`);
+      }
+      let shortLink = batchRes?.items?.[0]?.short_link || '';
+      let failDetail = batchRes?.error || (batchRes?.items?.[0]?.fail_code ? `failCode=${batchRes.items[0].fail_code}` : '');
+
       if (!shortLink) {
-        throw new Error(`เจนลิงก์ s.shopee.co.th ไม่สำเร็จสำหรับ ${itemId}`);
+        const singleRes = await ns
+          .sendMessage('GENERATE_AFF_SHORTLINK', {
+            originalLink: productUrl,
+            subIds: [activeSub1, subId2, todaySub3, skuCode, `P01FAM${seqStr}`]
+          })
+          .catch((e) => ({ ok: false, error: e?.message || String(e) }));
+        if (singleRes?.securityCheck) {
+          throw new Error(singleRes.error || 'Shopee ขอตรวจสอบความปลอดภัย');
+        }
+        shortLink = singleRes?.shortLink || '';
+        if (!shortLink && singleRes?.error) {
+          failDetail = failDetail ? `${failDetail} | fallback: ${singleRes.error}` : singleRes.error;
+        }
+      }
+      if (!shortLink) {
+        throw new Error(
+          `เจนลิงก์ s.shopee.co.th ไม่สำเร็จสำหรับ ${itemId}${failDetail ? ` (${failDetail})` : ''}`
+        );
       }
 
       if (progTxt) progTxt.textContent = `⏳ [${i + 1}/${items.length}] ส่งคิวขึ้น VPS Family Express...`;

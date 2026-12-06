@@ -1247,7 +1247,7 @@
             const s = String(txt || '').trim();
             if (!s || s.length > 60) return null;
             if (/namcha|น้ำชา|15351250491/i.test(s)) return { accountLabel: 'Namcha', rawName: s };
-            if (/ashira|อชิระ/i.test(s)) return { accountLabel: 'Ashira', rawName: s };
+            if (/ashira|อชิระ|doctorbank\s*shop|15152560000/i.test(s)) return { accountLabel: 'Ashira', rawName: s };
             if (/(?:^|\b)drb(?:\b|$)|doctorbank|beyond8989|15324240509/i.test(s)) return { accountLabel: 'DRB', rawName: s };
             return null;
           };
@@ -1719,17 +1719,23 @@
 
             let drbHits = 0;
             let namHits = 0;
+            let ashHits = 0;
             for (const r of conversions) {
               const s2 = String(r.subId2 || '').toLowerCase();
               if (s2.startsWith('aidrb')) drbHits++;
               else if (s2.startsWith('ainam')) namHits++;
+              else if (s2.startsWith('aiash')) ashHits++;
             }
             for (const c of clicks) {
               const s2 = String(c.subId2 || '').toLowerCase();
               if (s2.startsWith('aidrb')) drbHits++;
               else if (s2.startsWith('ainam')) namHits++;
+              else if (s2.startsWith('aiash')) ashHits++;
             }
-            const detectedAccount = namHits > drbHits ? 'Namcha' : (drbHits > 0 ? 'DRB' : '');
+            let detectedAccount = '';
+            if (ashHits > 0 && ashHits >= drbHits && ashHits >= namHits) detectedAccount = 'Ashira';
+            else if (namHits > drbHits) detectedAccount = 'Namcha';
+            else if (drbHits > 0) detectedAccount = 'DRB';
 
             sendResponse({
               ok: true,
@@ -1853,6 +1859,7 @@
             sendResponse({
               ok: false,
               securityCheck: Boolean(err?.securityCheck),
+              accountMismatch: Boolean(err?.accountMismatch),
               error: err?.message || String(err)
             });
           }
@@ -2385,22 +2392,47 @@
     sortDir: 'desc'           // 'asc' | 'desc'
   };
 
+  let pageMainBridgeReadyPromise = null;
+
   function ensurePageMainBridge() {
-    if (document.getElementById('drb-main-world-bridge-script')) return;
-    try {
-      const s = document.createElement('script');
-      s.id = 'drb-main-world-bridge-script';
-      s.src = chrome.runtime.getURL('src/page-main-bridge.js');
-      s.onload = function () {
-        this.remove();
-      };
-      (document.head || document.documentElement).appendChild(s);
-    } catch (_e) {}
+    if (document.documentElement?.getAttribute('data-drb-main-bridge') === '1') {
+      return Promise.resolve();
+    }
+    if (pageMainBridgeReadyPromise) return pageMainBridgeReadyPromise;
+    pageMainBridgeReadyPromise = new Promise((resolve) => {
+      try {
+        const existing = document.getElementById('drb-main-world-bridge-script');
+        if (existing) {
+          setTimeout(resolve, 120);
+          return;
+        }
+        const s = document.createElement('script');
+        s.id = 'drb-main-world-bridge-script';
+        s.src = chrome.runtime.getURL('src/page-main-bridge.js');
+        s.onload = function () {
+          try {
+            document.documentElement?.setAttribute('data-drb-main-bridge', '1');
+          } catch (_e) {}
+          this.remove();
+          resolve();
+        };
+        s.onerror = function () {
+          pageMainBridgeReadyPromise = null;
+          this.remove();
+          resolve();
+        };
+        (document.head || document.documentElement).appendChild(s);
+      } catch (_e) {
+        pageMainBridgeReadyPromise = null;
+        resolve();
+      }
+    });
+    return pageMainBridgeReadyPromise;
   }
   ensurePageMainBridge();
 
-  function pageMainRequest({ url, method = 'GET', headers = {}, body = null, useFetch = false, attachCsrf = false }) {
-    ensurePageMainBridge();
+  async function pageMainRequest({ url, method = 'GET', headers = {}, body = null, useFetch = false, attachCsrf = false }) {
+    await ensurePageMainBridge();
     return new Promise((resolve) => {
       const reqId = `drb_req_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
       const timer = setTimeout(() => {
@@ -2552,7 +2584,19 @@
       throw secErr;
     }
     const list = res?.data?.data?.batchCustomLink;
-    if (!Array.isArray(list)) return [];
+    if (!Array.isArray(list)) {
+      const gqlErr =
+        res?.data?.errors?.[0]?.message ||
+        res?.data?.msg ||
+        res?.data?.message ||
+        res?.error ||
+        (res?.status && res.status !== 200 ? `HTTP ${res.status}` : '');
+      throw new Error(
+        gqlErr
+          ? `Shopee batchCustomLink ผิดพลาด: ${gqlErr}`
+          : `Shopee ไม่ส่ง batchCustomLink กลับมา (status=${res?.status ?? 0})`
+      );
+    }
     const results = batchItems.map((it, idx) => {
       const out = list[idx] || {};
       const longLink = out.longLink || '';
@@ -2561,11 +2605,17 @@
       const actualUtm = utmMatch ? utmMatch[1].toLowerCase() : '';
       const expectedUtm = sub2Lower.startsWith('ainam')
         ? 'an_15351250491'
-        : sub2Lower.startsWith('aidrb')
-          ? 'an_15324240509'
-          : '';
+        : sub2Lower.startsWith('aiash')
+          ? 'an_15152560000'
+          : sub2Lower.startsWith('aidrb')
+            ? 'an_15324240509'
+            : '';
       if (expectedUtm && actualUtm && actualUtm !== expectedUtm) {
-        const acctLabel = sub2Lower.startsWith('ainam') ? 'Namcha (ainam)' : 'DRB (aidrb)';
+        const acctLabel = sub2Lower.startsWith('ainam')
+          ? 'Namcha (ainam)'
+          : sub2Lower.startsWith('aiash')
+            ? 'Ashira / DOCTORBANK SHOP (aiash)'
+            : 'DRB (aidrb)';
         const mismatchErr = new Error(
           `🚫 บัญชี Shopee ที่ล็อกอินอยู่ (${actualUtm}) ไม่ตรงกับแท็บ ${acctLabel} (${expectedUtm})! ยกเลิกการบันทึก 100% — กรุณาสลับบัญชี Shopee ก่อนกดรันใหม่`
         );
@@ -4562,7 +4612,7 @@
   const POOL_ACCOUNTS = {
     drb: { id: 'drb', expectedUtm: 'an_15324240509', label: 'DRB', dot: '#38bdf8', title: 'Shopee DRB (beyond8989)', border: '#1e3a8a', accent: '#2563eb', badgeBg: 'rgba(37,99,235,0.16)', badgeText: '#93c5fd' },
     namcha: { id: 'namcha', expectedUtm: 'an_15351250491', label: 'Namcha', dot: '#f472b6', title: 'Shopee Namcha', border: '#831843', accent: '#db2777', badgeBg: 'rgba(219,39,119,0.16)', badgeText: '#f9a8d4' },
-    ashira: { id: 'ashira', expectedUtm: '', label: 'Ashira', dot: '#a855f7', title: 'Shopee Ashira', border: '#581c87', accent: '#9333ea', badgeBg: 'rgba(147,51,234,0.16)', badgeText: '#d8b4fe' }
+    ashira: { id: 'ashira', expectedUtm: 'an_15152560000', label: 'Ashira', dot: '#a855f7', title: 'Shopee Ashira (DOCTORBANK SHOP)', border: '#581c87', accent: '#9333ea', badgeBg: 'rgba(147,51,234,0.16)', badgeText: '#d8b4fe' }
   };
   let selectedPoolAccount = (() => {
     try {

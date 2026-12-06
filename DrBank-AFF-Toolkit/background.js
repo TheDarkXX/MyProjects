@@ -797,6 +797,7 @@ async function generateAffShortLinkImpl(originalLink, subIds = []) {
   await waitAffRateLimit();
 
   const openTabs = await findOpenAffTabs();
+  let lastSingleResp = null;
   for (const tab of openTabs) {
     if (isSecurityOrLoginUrl(tab.url)) {
       return {
@@ -810,7 +811,10 @@ async function generateAffShortLinkImpl(originalLink, subIds = []) {
       originalLink: targetUrl,
       subIds
     });
-    if (resp) return resp;
+    if (!resp) continue;
+    if (resp.securityCheck || resp.accountMismatch) return resp;
+    if (resp.ok && (resp.shortLink || resp.longLink)) return resp;
+    lastSingleResp = resp;
   }
 
   let bgTab = null;
@@ -833,7 +837,7 @@ async function generateAffShortLinkImpl(originalLink, subIds = []) {
       originalLink: targetUrl,
       subIds
     });
-    return resp || { ok: false, error: 'ไม่สามารถสื่อสารกับหน้า Custom Link ได้' };
+    return resp || lastSingleResp || { ok: false, error: 'ไม่สามารถสื่อสารกับหน้า Custom Link ได้' };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
   } finally {
@@ -851,6 +855,7 @@ async function batchGenerateAffShortLinksImpl(items = []) {
   await waitAffRateLimit();
 
   const openTabs = await findOpenAffTabs();
+  let lastOpenTabResp = null;
   for (const tab of openTabs) {
     if (isSecurityOrLoginUrl(tab.url)) {
       return {
@@ -863,7 +868,14 @@ async function batchGenerateAffShortLinksImpl(items = []) {
       action: 'BATCH_GENERATE_SHORTLINKS_IN_AFF_TAB',
       items
     });
-    if (resp) return resp;
+    if (!resp) continue;
+    if (resp.securityCheck || resp.accountMismatch) return resp;
+    const hasValidShort =
+      resp.ok &&
+      Array.isArray(resp.items) &&
+      resp.items.some((x) => Boolean(x?.short_link || x?.long_link));
+    if (hasValidShort) return resp;
+    lastOpenTabResp = resp;
   }
 
   let bgTab = null;
@@ -885,7 +897,7 @@ async function batchGenerateAffShortLinksImpl(items = []) {
       action: 'BATCH_GENERATE_SHORTLINKS_IN_AFF_TAB',
       items
     });
-    return resp || { ok: false, error: 'ไม่สามารถสื่อสารกับหน้า Custom Link ได้' };
+    return resp || lastOpenTabResp || { ok: false, error: 'ไม่สามารถสื่อสารกับหน้า Custom Link ได้' };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
   } finally {
