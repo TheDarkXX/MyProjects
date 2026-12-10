@@ -54,3 +54,6 @@ EXCEPTIONS (use these exact payee values):
 - PTT (Fuel) → payee = "Ashira"
 - 3BB (AMP*3BB variant only) → payee = "Ashira"
 - KALODATA → payee = "Alpha-B"
+
+=== WEB FEEDBACK LOOP PRIORITY ===
+If a WEB_FEEDBACK_LOOP block (cc_correction_rules / cc_audit_logs) is provided, treat its payee/category/name rules as highest-priority Ground Truth overriding static defaults above.

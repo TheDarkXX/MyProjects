@@ -85,3 +85,6 @@ Default payee is "Personal".
 EXCEPTIONS (use these exact payee values):
 - PTT (Fuel) → payee = "Ashira"
 - MINI BIG C (only when bought near Lamphun/for someone else) → payee = "Ashira" (if unsure, use "Personal")
+
+=== WEB FEEDBACK LOOP PRIORITY ===
+If a WEB_FEEDBACK_LOOP block (cc_correction_rules / cc_audit_logs) is provided, treat its payee/category/name rules as highest-priority Ground Truth overriding static defaults above.

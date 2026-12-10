@@ -1,25 +1,26 @@
 ---
 name: credit
-version: "2.0.0"
-updated_at: "2026-11-27"
+version: "2.1.0"
+updated_at: "2026-12-10"
 description: >-
   CC Statement Flash Extractor & Production Importer — ดึงข้อมูลจาก PDF บัตรเครดิต
-  (auto-sync จาก VPS + pdftotext -layout + กันใบกำกับภาษีซ้ำ + พิสูจน์สมการ Diff 0.00 + ยิงเข้า VPS DB ด้วย --push).
+  (auto-sync จาก VPS + pdftotext -layout + กันใบกำกับภาษีซ้ำ + Web Feedback Loop จาก cc_correction_rules/cc_audit_logs + --ingest ไฟล์ดิบ + พิสูจน์สมการ Diff 0.00 + ยิงเข้า VPS DB ด้วย --push).
   ใช้เมื่อ: /credit [month] [bank] หรือ /credit compare [month]
 ---
 
-# /credit — CC Statement Extractor & Production Importer (V2.0)
+# /credit — CC Statement Extractor & Production Importer (V2.1)
 
 > **เครื่องมือหลักสำหรับแกะบิลบัตรเครดิต + พิสูจน์ยอด `0.00` บาท + นำเข้า `brain.db` บน VPS**
-> ใช้ได้ฟรี 100% ผ่านโมเดลใน Antigravity IDE (`--ag-mode`) โดยไม่ต้องพึ่ง OpenRouter หรือ Kie.ai!
+> ใช้ได้ฟรี 100% ผ่านโมเดลใน Antigravity IDE (`--ag-mode`) โดยไม่ต้องพึ่ง OpenRouter หรือ Kie.ai! พร้อมดึง **Web Feedback Loop (`cc_correction_rules` + `cc_audit_logs`)** สดจาก VPS DB มากันหลอนทุกครั้ง!
 
 ---
 
 ## 🎯 เมื่อไหร่ถึงจะ Trigger
 
-- `/credit 2026-11` → Sync PDFs จาก VPS + แกะทุกธนาคารในเดือนนั้น + เทียบกับ `VPS_TRUTH`
+- `/credit 2026-11` → Sync PDFs จาก VPS + ดึง `WEB_FEEDBACK_LOOP` สด + แกะทุกธนาคารในเดือนนั้น + เทียบกับ `VPS_TRUTH`
 - `/credit 2026-11 KBank` → ดึงและแกะเฉพาะบัตร `KBank`
 - `/credit compare 2026-11` → ข้ามการใช้ AI แกะใหม่, ดึง Cache ล่าสุดเทียบกับ VPS DB
+- `--ingest <pdf_path>` → รับไฟล์ดิบจาก Downloads (เช่น `KBGC_1000000015546946_261125.pdf`), กันใบกำกับภาษี/บัญชีออมทรัพย์, เปลี่ยนชื่อมาตรฐาน + ย้ายลง `cc-statements/<YYYY-MM>/` + `scp` ขึ้น VPS อัตโนมัติ (ใส่ `--ag-mode` ต่อท้ายเพื่อยิงแกะบิลต่อทันทีในคำสั่งเดียว)
 
 ---
 
@@ -29,20 +30,28 @@ description: >-
 
 > ใช้สมองของโมเดลที่เปิดแชทอยู่ (เช่น Gemini 4 Hydrogen/Neon หรือ Claude) แกะรายการตาม Prompt มาตรฐานของแต่ละธนาคาร
 
-**STEP 1:** รันสคริปต์ดึง PDF (auto-sync จาก VPS อัตโนมัติถ้ายังไม่มีในเครื่อง) + ถอด `pdftotext -layout` + แปะ Line ID:
+**STEP 1:** รันสคริปต์ดึง PDF (auto-sync จาก VPS อัตโนมัติถ้ายังไม่มีในเครื่อง) + ถอด `pdftotext -layout` + ดึง `WEB_FEEDBACK_LOOP` + แปะ Line ID:
 ```powershell
 node .agents/skills/credit/scripts/cc-flash-extract.js 2026-11 --ag-mode
 # หรือเจาะจงบัตร + บังคับ sync ใหม่จาก VPS:
 node .agents/skills/credit/scripts/cc-flash-extract.js 2026-11 KBank --ag-mode --sync
+# หรือรับไฟล์ดิบจาก Downloads เข้าคลัง + ซิงก์ VPS + เปิดโหมดแกะบิลต่อทันที:
+node .agents/skills/credit/scripts/cc-flash-extract.js --ingest "C:\Users\Admin\Downloads\KBGC_1000000015546946_261125.pdf" --ag-mode
 ```
 
-**STEP 2:** สคริปต์จะข้ามใบกำกับภาษีที่แยกฉบับออกมาให้อัตโนมัติ แล้วพ่นข้อมูล:
+**STEP 2:** สคริปต์จะข้ามใบกำกับภาษีที่แยกฉบับออกมาให้อัตโนมัติ พ่น `WEB_FEEDBACK_LOOP` จาก VPS (`cc_correction_rules` + `cc_audit_logs`) แล้วพ่นข้อมูลแต่ละบัตร:
 ```
+===WEB_FEEDBACK_LOOP_START===
+Active cc_correction_rules (...): ...
+Recent manual web edits in cc_audit_logs (...): ...
+===WEB_FEEDBACK_LOOP_END===
+
 ===AG_BANK_START:KBank===
-PDF_FILE: KBank-2026-11-28-xxxx.pdf
+PDF_FILE: KBank-11-26-2026-11-25-15546946.pdf
 PROMPT_FILE: kbank.txt
 VPS_TRUTH: {"count": 0, "sum": 0}
 PDF_STATED_NEW: ...
+PDF_ANCHORS: {"prev_balance": 43055.89, "total_balance": 46487.48, "due_date": "2026-12-10"}
 ===STATEMENT_TEXT_START===
 [L001] ...
 ===STATEMENT_TEXT_END===
@@ -50,9 +59,9 @@ PDF_STATED_NEW: ...
 ```
 
 **STEP 3:** AG agent ต้อง:
-1. **อ่าน Prompt** จาก `resources/prompts/{bank}.txt`
-2. **แกะรายการทั้งหมด** จาก `STATEMENT_TEXT` ตาม Line ID `[LXXX]` ห้ามยุบรายการซ้ำ
-3. **พิสูจน์สมการ `0.00` บาท** ให้ครบ:
+1. **อ่าน Prompt** จาก `resources/prompts/{bank}.txt` และยึด **`WEB_FEEDBACK_LOOP`** เป็น Ground Truth สูงสุดในการลง `name`, `category`, `payee`
+2. **แกะรายการทั้งหมด** จาก `STATEMENT_TEXT` ตาม Line ID `[LXXX]` ห้ามยุบรายการซ้ำ (สำหรับ KBank หยุดทันทีที่ `***** TOTAL BALANCE *****` ห้ามเอาตารางตัวอย่างหน้า 2 มาปน)
+3. **พิสูจน์สมการ `0.00` บาท** ให้ครบ (และใช้ `due_date` จริงจาก `PDF_ANCHORS` เสมอ):
    `ยอดยกมา (prev_balance) - ยอดจ่าย (payments) + ยอดใหม่สุทธิ (net_new) == ยอดรวมเรียกเก็บใน PDF (pdf_total_due)`
 4. **ถ้าจะนำเข้า Production DB (`--push`):**
    - บันทึก JSON ลง `scratch/credit_push_<month>.json` รูปแบบ:
@@ -71,7 +80,7 @@ PDF_STATED_NEW: ...
      ```powershell
      node .agents/skills/credit/scripts/cc-flash-extract.js --push scratch/credit_push_<month>.json
      ```
-   - `--push` จะสำรอง `brain.db` บน VPS อัตโนมัติ, เช็คสมการ `diff <= 0.01`, ยิง `POST /api/cc/credit-cards/batch`, สร้างบิลใน `cc_bills` (`/api/cc/bills/generate-from-cc`), และตรวจยอดหลัง insert ใน SQLite!
+   - `--push` จะสำรอง `brain.db` บน VPS อัตโนมัติ, แจ้งเตือน `[feedback-warn]` หากมีรายการไม่ตรงกับ `cc_correction_rules`, เช็คสมการ `diff <= 0.01`, ยิง `POST /api/cc/credit-cards/batch`, สร้างบิลใน `cc_bills` (`/api/cc/bills/generate-from-cc`), เซฟ `scratch/flash_extract_<bank>_<month>.json` ให้ `/credit compare` ใช้งานต่อได้ทันที, และตรวจยอดหลัง insert ใน SQLite!
 
 ### 🟡 API MODE (เสริม — ใช้ Gemini Direct ก่อน OpenRouter)
 - รันแบบไม่ใส่ `--ag-mode`: `node .agents/skills/credit/scripts/cc-flash-extract.js 2026-11`

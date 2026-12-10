@@ -16,6 +16,7 @@ const BANK_ALIASES = {
   BBL: 'BBL',
   Krungsri: 'Krungsri',
   KBank: 'KBank',
+  KBGC: 'KBank',
   SCB: 'SCB',
   CardX: 'SCB',
 };
@@ -65,7 +66,7 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (skipIndices.has(i)) continue;
     const a = argv[i];
-    if (['--push', '--due', '--email-id'].includes(a)) {
+    if (['--push', '--due', '--email-id', '--ingest'].includes(a)) {
       flags.add(a);
       skipIndices.add(i + 1);
     } else if (a.startsWith('--')) {
@@ -83,6 +84,7 @@ function parseCliArgs(argv) {
     pushFile: getFlagValue(argv, '--push'),
     dueOverride: getFlagValue(argv, '--due'),
     emailId: getFlagValue(argv, '--email-id'),
+    ingestFile: getFlagValue(argv, '--ingest'),
     targetMonth: isCompareMode ? positional[1] : positional[0],
     targetBank: isCompareMode ? positional[2] : positional[1],
   };
@@ -112,7 +114,11 @@ function syncPDFsFromVPS(month, statementsDir) {
     for (const [base, rf] of uniqueByBase) {
       const localPath = path.join(statementsDir, base);
       if (fs.existsSync(localPath) && fs.statSync(localPath).size > 0) continue;
-      execSync(`scp -i "${SSH_KEY}" -o BatchMode=yes -o ConnectTimeout=10 root@${VPS_HOST}:"${rf}" "${localPath}"`, { stdio: 'ignore' });
+      execFileSync(
+        'scp',
+        ['-i', SSH_KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=no', `root@${VPS_HOST}:${rf}`, localPath],
+        { stdio: ['ignore', 'ignore', 'ignore'], timeout: 15000 }
+      );
       copied++;
     }
     console.log(`  [+] Synced ${copied} new PDF(s) (${uniqueByBase.size} total available).`);
@@ -239,9 +245,46 @@ function extractStatedTotal(bank, text) {
   return null;
 }
 
-async function callApiExtract(promptText, statementText, env) {
+function extractStatementAnchors(bank, text) {
+  const anchors = { prev_balance: null, total_balance: null, due_date: null };
+  const b = (bank || '').toLowerCase();
+  const lines = (text || '').split('\n');
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (anchors.prev_balance === null && (line.includes('PREVIOUS BALANCE') || line.includes('ยอดยกมา'))) {
+      const m = line.match(/(?:PREVIOUS BALANCE|ยอดยกมา)[^\d-]*(-?[\d,]+\.\d{2})/i);
+      if (m) anchors.prev_balance = parseFloat(m[1].replace(/,/g, ''));
+    }
+
+    if (anchors.due_date === null) {
+      const dm = line.match(/(?:DUE DATE|วันครบกำหนดชำระ|วันที่ครบกำาหนดชำาระ|วันครบกำาหนดชำาระ)[^\d]*(\d{2})\/(\d{2})\/(\d{4})/i);
+      if (dm) {
+        let yyyy = parseInt(dm[3], 10);
+        if (yyyy >= 2500) yyyy -= 543;
+        anchors.due_date = `${yyyy}-${dm[2]}-${dm[1]}`;
+      }
+    }
+
+    if (anchors.total_balance === null) {
+      if (/\*{3,}\s*TOTAL BALANCE\s*\*{3,}/i.test(line) || /TOTAL BALANCE/i.test(line) || line.includes('ยอดรวมที่ต้องชำระ')) {
+        const tm = line.match(/(?:TOTAL BALANCE|ยอดรวมที่ต้องชำระ)[^\d-]*(-?[\d,]+\.\d{2})/i);
+        if (tm) {
+          anchors.total_balance = parseFloat(tm[1].replace(/,/g, ''));
+          if (b === 'kbank') break; // Stop before KBank Page 2 example table
+        }
+      }
+    }
+  }
+  return anchors;
+}
+
+async function callApiExtract(promptText, statementText, env, feedbackBlock = '') {
   const numberedText = injectLineIDs(statementText);
-  const fullPrompt = `${promptText}\n\n=== STATEMENT TEXT ===\n${numberedText}\n=== END STATEMENT TEXT ===`;
+  const feedbackSection = feedbackBlock ? `\n\n=== WEB FEEDBACK LOOP (GROUND TRUTH FROM VPS DB) ===\n${feedbackBlock}\n=== END WEB FEEDBACK LOOP ===` : '';
+  const fullPrompt = `${promptText}${feedbackSection}\n\n=== STATEMENT TEXT ===\n${numberedText}\n=== END STATEMENT TEXT ===`;
   const geminiKey = env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
 
   if (geminiKey) {
@@ -287,7 +330,11 @@ function syncVPSDB() {
   try {
     const dbDest = path.resolve(PROJECT_ROOT, 'scratch/brain_vps.db');
     fs.mkdirSync(path.dirname(dbDest), { recursive: true });
-    execSync(`scp -i "${SSH_KEY}" -o BatchMode=yes -o ConnectTimeout=8 root@${VPS_HOST}:/root/brain-app/db/brain.db "${dbDest}"`, { stdio: 'ignore' });
+    execFileSync(
+      'scp',
+      ['-i', SSH_KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no', `root@${VPS_HOST}:/root/brain-app/db/brain.db`, dbDest],
+      { stdio: ['ignore', 'ignore', 'ignore'], timeout: 15000 }
+    );
     console.log('VPS DB Synced successfully.');
   } catch {
     console.log('Could not sync VPS DB, using cached local copy if available.');
@@ -315,6 +362,117 @@ print(json.dumps({"count": len(rows), "sum": round(s, 2)}))`;
   }
 }
 
+function loadWebFeedbackLoop() {
+  const dbPath = path.resolve(PROJECT_ROOT, 'scratch/brain_vps.db');
+  if (!fs.existsSync(dbPath)) return { rules: [], audits: [] };
+  try {
+    const py = `import sqlite3, json, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.row_factory = sqlite3.Row
+rules = [dict(r) for r in conn.execute("""
+  SELECT id, match_pattern, match_price_min, match_price_max, correct_name, correct_category, correct_payee, hit_count, source
+  FROM cc_correction_rules
+  WHERE enabled = 1
+  ORDER BY (CASE WHEN match_price_min IS NOT NULL OR match_price_max IS NOT NULL THEN 0 ELSE 1 END), hit_count DESC, id ASC
+""").fetchall()]
+audits = [dict(r) for r in conn.execute("""
+  SELECT a.id, a.created_at, a.changes, cc.credit_card, cc.statement_month, cc.name, cc.description, cc.price, cc.category, cc.payee
+  FROM cc_audit_logs a
+  LEFT JOIN cc_credit_cards cc ON cc.id = a.record_id
+  WHERE a.table_name = 'cc_credit_cards' AND a.action = 'update'
+  ORDER BY a.id DESC LIMIT 30
+""").fetchall()]
+print(json.dumps({"rules": rules, "audits": audits}, ensure_ascii=False))`;
+    const out = execFileSync('python', ['-c', py, dbPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return JSON.parse(out.trim());
+  } catch {
+    return { rules: [], audits: [] };
+  }
+}
+
+function formatFeedbackLoopText(feedback) {
+  const lines = [];
+  const rules = feedback?.rules || [];
+  const audits = feedback?.audits || [];
+  lines.push(`Active cc_correction_rules (${rules.length}, price-banded rules prioritized):`);
+  for (const r of rules) {
+    const bounds = (r.match_price_min !== null || r.match_price_max !== null)
+      ? ` [price: ${r.match_price_min ?? '*'}..${r.match_price_max ?? '*'}]`
+      : '';
+    const targets = [];
+    if (r.correct_name) targets.push(`name="${r.correct_name}"`);
+    if (r.correct_category) targets.push(`category="${r.correct_category}"`);
+    if (r.correct_payee) targets.push(`payee="${r.correct_payee}"`);
+    if (targets.length === 0) continue;
+    lines.push(`- #${r.id} pattern="${r.match_pattern}"${bounds} -> ${targets.join(', ')} (hits=${r.hit_count})`);
+  }
+  lines.push(`Recent manual web edits in cc_audit_logs (${audits.length}):`);
+  for (const a of audits) {
+    let diffTxt = a.changes || '';
+    try {
+      const parsed = JSON.parse(a.changes || '{}');
+      diffTxt = Object.entries(parsed).map(([k, v]) => `${k}: "${v?.old ?? ''}" -> "${v?.new ?? ''}"`).join(', ');
+    } catch {}
+    lines.push(`- [${a.created_at}] ${a.credit_card || '?'} ${a.statement_month || '?'} | "${a.description || a.name || '?'}" (${a.price ?? '?'}) => ${diffTxt}`);
+  }
+  return lines.join('\n');
+}
+
+function sqlLikeToRegex(pattern) {
+  const escaped = String(pattern || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regexStr = '^' + escaped.replace(/%/g, '.*').replace(/_/g, '.') + '$';
+  return new RegExp(regexStr, 'i');
+}
+
+function matchFeedbackRule(tx, rules) {
+  const desc = String(tx.description || '').trim();
+  const normDesc = desc.replace(/\s+/g, ' ');
+  const compactDesc = desc.replace(/\s+/g, '');
+  const price = Math.abs(Number(tx.price) || 0);
+  if (!desc) return null;
+
+  for (const r of rules) {
+    if (r.match_price_min !== null && r.match_price_min !== undefined && price < Number(r.match_price_min)) continue;
+    if (r.match_price_max !== null && r.match_price_max !== undefined && price > Number(r.match_price_max)) continue;
+    const pat = String(r.match_pattern || '').trim();
+    if (!pat) continue;
+    const rx = sqlLikeToRegex(pat);
+    const normRx = sqlLikeToRegex(pat.replace(/\s+/g, ' '));
+    const compactRx = sqlLikeToRegex(pat.replace(/\s+/g, ''));
+    if (rx.test(desc) || normRx.test(normDesc) || compactRx.test(compactDesc)) {
+      return r;
+    }
+  }
+  return null;
+}
+
+function applyFeedbackRulesLocal(txs, rules, { dryRun = false } = {}) {
+  const changes = [];
+  if (!Array.isArray(txs) || !Array.isArray(rules) || rules.length === 0) return { appliedCount: 0, changes };
+
+  for (const tx of txs) {
+    const rule = matchFeedbackRule(tx, rules);
+    if (!rule) continue;
+    const diffs = [];
+    if (rule.correct_name && tx.name !== rule.correct_name) {
+      diffs.push(`name: "${tx.name}" -> "${rule.correct_name}"`);
+      if (!dryRun) tx.name = rule.correct_name;
+    }
+    if (rule.correct_category && tx.category !== rule.correct_category) {
+      diffs.push(`category: "${tx.category}" -> "${rule.correct_category}"`);
+      if (!dryRun) tx.category = rule.correct_category;
+    }
+    if (rule.correct_payee && (tx.payee || 'Personal') !== rule.correct_payee) {
+      diffs.push(`payee: "${tx.payee || 'Personal'}" -> "${rule.correct_payee}"`);
+      if (!dryRun) tx.payee = rule.correct_payee;
+    }
+    if (diffs.length > 0) {
+      changes.push({ ruleId: rule.id, description: tx.description, diffs });
+    }
+  }
+  return { appliedCount: changes.length, changes };
+}
+
 function calculateAutoSum(txs) {
   return Math.round(
     txs.reduce((sum, t) => {
@@ -340,6 +498,11 @@ function pushStatementsToVPS(opts) {
   const raw = JSON.parse(fs.readFileSync(path.resolve(opts.pushFile), 'utf8'));
   const entries = Array.isArray(raw) ? raw : (raw.statements ? raw.statements : [raw]);
 
+  if (!fs.existsSync(path.resolve(PROJECT_ROOT, 'scratch/brain_vps.db'))) {
+    syncVPSDB();
+  }
+  const feedback = loadWebFeedbackLoop();
+
   const allBatchItems = [];
   const dueByBank = {};
   let statementMonth = opts.targetMonth;
@@ -352,6 +515,11 @@ function pushStatementsToVPS(opts) {
     }
     statementMonth = month;
     dueByBank[bank] = opts.dueOverride || entry.due_date || computeDefaultDueDate(bank, month);
+
+    const fbCheck = applyFeedbackRulesLocal(entry.transactions, feedback.rules, { dryRun: true });
+    for (const ch of fbCheck.changes) {
+      console.log(`[feedback-warn] Rule #${ch.ruleId} suggests for "${ch.description}": ${ch.diffs.join(', ')}`);
+    }
 
     const netNew = calculateAutoSum(entry.transactions);
     if (entry.pdf_total_due !== undefined && entry.prev_balance !== undefined && entry.payments !== undefined) {
@@ -448,10 +616,115 @@ print(c.execute("SELECT credit_card, COUNT(*), ROUND(SUM(CASE WHEN is_refund=1 T
   const fullCmd = `export PAYLOAD_B64='${payloadB64}'\n${remoteBash}`;
   const out = execFileSync(
     'ssh',
-    ['-i', SSH_KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', `root@${VPS_HOST}`, 'bash -s'],
+    ['-i', SSH_KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'StrictHostKeyChecking=no', `root@${VPS_HOST}`, 'bash -s'],
     { input: fullCmd, encoding: 'utf8' }
   );
   console.log(out);
+
+  for (const entry of entries) {
+    const bank = BANK_ALIASES[entry.bank] || entry.bank;
+    const month = entry.statement_month || statementMonth;
+    const cachePath = path.resolve(PROJECT_ROOT, `scratch/flash_extract_${bank}_${month}.json`);
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    fs.writeFileSync(cachePath, JSON.stringify(entry.transactions, null, 2));
+  }
+}
+
+async function detectBankFromPdf(srcPath) {
+  const base = path.basename(srcPath);
+  for (const key of Object.keys(BANK_ALIASES)) {
+    if (base.includes(key)) {
+      const bank = BANK_ALIASES[key];
+      const text = await extractText(srcPath, bank);
+      return { bank, text };
+    }
+  }
+  for (const bank of ['KBank', 'SCB', 'BBL', 'Krungsri']) {
+    try {
+      const text = await extractText(srcPath, bank);
+      if (text && text.trim().length > 20) return { bank, text };
+    } catch {}
+  }
+  throw new Error(`Unable to detect bank or decrypt PDF: ${srcPath}`);
+}
+
+async function ingestPDF(opts) {
+  const srcPath = path.resolve(opts.ingestFile);
+  if (!fs.existsSync(srcPath)) {
+    throw new Error(`Ingest PDF not found: ${srcPath}`);
+  }
+
+  const { bank, text } = await detectBankFromPdf(srcPath);
+  if (isStandaloneTaxInvoice(text)) {
+    throw new Error(`Rejected standalone Tax Invoice PDF: ${path.basename(srcPath)}`);
+  }
+  const upper = text.toUpperCase();
+  const isSavings =
+    (upper.includes('SAVING ACCOUNT') || text.includes('บัญชีออมทรัพย์') || text.includes('เงินฝากออมทรัพย์')) &&
+    !upper.includes('CREDIT CARD') &&
+    !text.includes('บัตรเครดิต');
+  if (isSavings) {
+    throw new Error(`Rejected savings account statement (not a credit card bill): ${path.basename(srcPath)}`);
+  }
+
+  let stmtDate = null;
+  let statementMonth = opts.targetMonth || null;
+  const dateMatch = text.match(/(?:STATEMENT DATE|วันที่สรุปยอด|วันทีำสรุปยอด|สรุปยอดบัญชี ณ วันที่)[^\d]*(\d{2})\/(\d{2})\/(\d{4})/i);
+  if (dateMatch) {
+    let yyyy = parseInt(dateMatch[3], 10);
+    if (yyyy >= 2500) yyyy -= 543;
+    stmtDate = `${yyyy}-${dateMatch[2]}-${dateMatch[1]}`;
+    if (!statementMonth) statementMonth = `${yyyy}-${dateMatch[2]}`;
+  }
+
+  const base = path.basename(srcPath);
+  const kbgcMatch = base.match(/^KBGC_(\d+)_(\d{2})(\d{2})(\d{2})\.pdf$/i);
+  if (!stmtDate && kbgcMatch) {
+    const yy = kbgcMatch[2];
+    const mm = kbgcMatch[3];
+    const dd = kbgcMatch[4];
+    stmtDate = `20${yy}-${mm}-${dd}`;
+    if (!statementMonth) statementMonth = `20${yy}-${mm}`;
+  }
+  if (!statementMonth) {
+    throw new Error(`Could not determine statement month from ${base}. Pass <YYYY-MM> explicitly.`);
+  }
+
+  let destName = base;
+  if (kbgcMatch) {
+    const [, acct, yy, mm, dd] = kbgcMatch;
+    const fullDate = stmtDate || `20${yy}-${mm}-${dd}`;
+    destName = `KBank-${mm}-${yy}-${fullDate}-${acct.slice(-8)}.pdf`;
+  } else if (!base.includes(bank)) {
+    destName = `${bank}-${stmtDate || statementMonth}-${base}`;
+  }
+
+  const destDir = path.resolve(PROJECT_ROOT, `cc-statements/${statementMonth}`);
+  fs.mkdirSync(destDir, { recursive: true });
+  const destPath = path.join(destDir, destName);
+  if (path.resolve(srcPath) !== path.resolve(destPath)) {
+    fs.copyFileSync(srcPath, destPath);
+    fs.unlinkSync(srcPath);
+  }
+  console.log(`[+] Ingested (${bank} ${statementMonth}): ${destPath}`);
+
+  try {
+    execFileSync(
+      'ssh',
+      ['-i', SSH_KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no', `root@${VPS_HOST}`, `mkdir -p /root/brain-app/cc-statements/${statementMonth}`],
+      { stdio: ['ignore', 'ignore', 'ignore'], timeout: 12000 }
+    );
+    execFileSync(
+      'scp',
+      ['-i', SSH_KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=no', destPath, `root@${VPS_HOST}:/root/brain-app/cc-statements/${statementMonth}/${destName}`],
+      { stdio: ['ignore', 'ignore', 'ignore'], timeout: 15000 }
+    );
+    console.log(`[+] Synced to VPS: /root/brain-app/cc-statements/${statementMonth}/${destName}`);
+  } catch (e) {
+    console.log(`[!] VPS upload skipped/failed (${e.message}), local archive is ready.`);
+  }
+
+  return { bank, statementMonth, destPath };
 }
 
 async function run() {
@@ -461,8 +734,15 @@ async function run() {
     return;
   }
 
+  if (opts.ingestFile) {
+    const ingested = await ingestPDF(opts);
+    if (!opts.isAgMode) return;
+    opts.targetMonth = ingested.statementMonth;
+    opts.targetBank = ingested.bank;
+  }
+
   if (!opts.targetMonth) {
-    console.error('Usage: cc-flash-extract.js <YYYY-MM> [bank] [--ag-mode] [--sync] | compare <YYYY-MM> | --push <json>');
+    console.error('Usage: cc-flash-extract.js <YYYY-MM> [bank] [--ag-mode] [--sync] | compare <YYYY-MM> | --ingest <pdf_path> [--ag-mode] | --push <json>');
     process.exit(1);
   }
 
@@ -486,10 +766,18 @@ async function run() {
 
   console.log(opts.isCompareMode ? `\n=== CC STATEMENT COMPARE MODE: ${opts.targetMonth} ===` : `\n=== CC STATEMENT EXTRACTOR: ${opts.targetMonth} ===`);
   syncVPSDB();
+  const feedback = loadWebFeedbackLoop();
+  const feedbackBlock = formatFeedbackLoopText(feedback);
 
   const allPdfs = fs.readdirSync(statementsDir).filter(f => f.endsWith('.pdf'));
   const bankPdfMap = groupBankPDFs(allPdfs, statementsDir);
   const results = [];
+
+  if (opts.isAgMode && feedbackBlock) {
+    console.log('\n===WEB_FEEDBACK_LOOP_START===');
+    console.log(feedbackBlock);
+    console.log('===WEB_FEEDBACK_LOOP_END===');
+  }
 
   for (const [bankKey, candidates] of Object.entries(bankPdfMap)) {
     if (opts.targetBank && bankKey.toLowerCase() !== opts.targetBank.toLowerCase()) continue;
@@ -516,12 +804,14 @@ async function run() {
         const numberedText = injectLineIDs(text);
         const vpsTruth = getVPSTruth(opts.targetMonth, bankKey);
         const statedNew = extractStatedTotal(bankKey, text);
+        const anchors = extractStatementAnchors(bankKey, text);
 
         console.log(`\n===AG_BANK_START:${bankKey}===`);
         console.log(`PDF_FILE: ${file}`);
         console.log(`PROMPT_FILE: ${bankKey.toLowerCase()}.txt`);
         console.log(`VPS_TRUTH: ${JSON.stringify(vpsTruth)}`);
         console.log(`PDF_STATED_NEW: ${statedNew !== null ? statedNew : 'null'}`);
+        console.log(`PDF_ANCHORS: ${JSON.stringify(anchors)}`);
         console.log(`===STATEMENT_TEXT_START===`);
         console.log(numberedText);
         console.log(`===STATEMENT_TEXT_END===`);
@@ -534,11 +824,18 @@ async function run() {
       try {
         const { file, text } = await selectBestStatementForBank(candidates, statementsDir, bankKey);
         console.log(`\n>> Processing: ${file} (${bankKey})`);
-        const aiResult = await callApiExtract(promptTemplate, text, env);
+        const aiResult = await callApiExtract(promptTemplate, text, env, feedbackBlock);
         const txs = aiResult.transactions || [];
         for (const tx of txs) {
           if (tx.description) tx.description = stripLineIDs(tx.description);
           if (tx.name) tx.name = stripLineIDs(tx.name);
+        }
+        const fbApplied = applyFeedbackRulesLocal(txs, feedback.rules);
+        if (fbApplied.appliedCount > 0) {
+          console.log(`  [*] Applied ${fbApplied.appliedCount} Web Feedback Loop rule(s):`);
+          for (const ch of fbApplied.changes) {
+            console.log(`      - Rule #${ch.ruleId} "${ch.description}": ${ch.diffs.join(', ')}`);
+          }
         }
         aiCount = txs.length;
         autoSum = calculateAutoSum(txs);

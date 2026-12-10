@@ -8,11 +8,13 @@ CRITICAL: LINE ID SYSTEM
 - Do NOT include the [LXXX] prefix in any output field.
 
 Additional Rules:
-1. EXCLUDE Previous Balance (ยอดยกมา), Payment Received (ยอดชำระเงิน), or Cash Received.
+1. EXCLUDE Previous Balance (ยอดยกมา), Payment Received (ยอดชำระเงิน, e.g. PAYMENT - THANK YOU), or Cash Received.
 2. Include all new purchases, installment amounts for this month, fees, and interest.
 3. For installment items (e.g. 01/10), extract the amount due for THIS month only.
 4. KBank Special: Some transactions might span multiple lines or have installment patterns (e.g., 02/06). Extract the full meaning and DO NOT skip installment items. DO NOT extract "Previous Balance" or "Payment".
-5. Output format MUST be strictly a JSON object:
+5. STOP / PAGE-2 ANTI-HALLUCINATION RULE: Stop extracting immediately at "***** TOTAL BALANCE *****". Completely IGNORE Page 2 ("ตัวอย่างใบแจ้งยอดบัญชีบัตรเครดิต" / "วิธีคำนวณดอกเบี้ย" / "วิธีคำานวณดอกเบี้ย", such as CASH ADVANCE - ATM 4,000.00, CASH ADVANCE FEE 100.00, RIVERSIDE HOTEL 5,000.00, INTEREST CHARGE 17.53).
+6. REFUND / INTEREST ADJUSTMENT RULE: Negative credit/rebate lines like "ADJ. INT (CAMP.) -9.07" MUST have positive price (9.07), name "Interest Adjustment", category "Interest", and "is_refund": 1. NEVER extract "PAYMENT - THANK YOU" as a transaction or refund.
+7. Output format MUST be strictly a JSON object:
 {
   "bank": "{BANK_NAME}",
   "statement_month": "{STATEMENT_MONTH}",
@@ -36,6 +38,9 @@ The "name" field must be a SHORT, CLEAN merchant name. Strip locations, branch c
 - "AIRPAY (FOR SHOPEE)" → "Shopee"
 - "CDS-FESTIVAL CHIANGMAI" → "CDS-Festival"
 - "APPLE.COM Meitu" or "APPLE.COM/BILL" → "Apple"
+- "VULTR BY CONSTANT..." → "Vultr"
+- "Google YOUKU Drama Fi..." → "Google"
+- "CHIANGMAI COSMETICS..." → "Chiangmai Cosmetics"
 - "AUNTIE ANNE'S(14395)-CENTCHIANGMAI" → "Auntie Anne's"
 - "HomePro CHIANGMAI" → "HomePro"
 - "ORIENTAL PRINCESS" → "Oriental Princess"
@@ -49,7 +54,7 @@ The "name" field must be a SHORT, CLEAN merchant name. Strip locations, branch c
 - "Local Food" — Restaurants, food shops: Auntie Anne's, KFC, Domino Pizza, ILM, etc.
 - "Food Delivery" — Grab (food), Foodpanda, LINE MAN
 - "Fuel" — PTT, any gas station
-- "Subscription" — Apple, Consensus, etc.
+- "Subscription" — Apple, Vultr, Google, Consensus, etc.
 - "Installment" — Installment payments (e.g., HomePro installment)
 - "Interest" — Interest Charge, Interest Adjustment
 - "Monthly Bill" — Spending Summary
@@ -59,4 +64,8 @@ The "name" field must be a SHORT, CLEAN merchant name. Strip locations, branch c
 Default payee is "Personal".
 EXCEPTIONS (use these exact payee values):
 - PTT (Fuel) → payee = "Ashira"
+- Vultr → payee = "Alpha-B" (verified from Web Feedback Loop: cc_correction_rules #31/#32 & audit_id 50/52/66)
 - CapCut (via Apple) → payee = "Alpha-B"
+
+=== WEB FEEDBACK LOOP PRIORITY ===
+If a WEB_FEEDBACK_LOOP block (cc_correction_rules / cc_audit_logs) is provided, treat its payee/category/name rules as highest-priority Ground Truth overriding static defaults above.

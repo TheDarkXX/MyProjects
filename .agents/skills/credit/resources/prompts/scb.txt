@@ -58,6 +58,7 @@ The "name" field must be a SHORT, CLEAN merchant name. Strip locations, branch c
 - "THAI LIFE-CHIANGMAI CHIANGMAI THA" → "Thai Life"
 - "THE VIRIYAH INSURANCE PCLCHIANG" → "Viriyah Insurance"
 - "WWW_CONTABO_COM MUNCHEN DEU" → "Contabo"
+- "HEYGEN TECHNOLOGY INC. LOS ANGELES USA" → "HeyGen"
 - "90 PHAHONYOTHIN RD. SOI 7 WWW.RD.GO.TH BANGKOK TH" → "Revenue Department"
 - "Retail Interest" → "Retail Interest"
 - "Interest Rebate" → "Interest Rebate"
@@ -69,7 +70,7 @@ The "name" field must be a SHORT, CLEAN merchant name. Strip locations, branch c
 - "Food Delivery" — Grab (food/transport)
 - "Fuel" — PTT, any gas station
 - "Subscription" — Google, ChatGPT, 3BB, True, Vultr, Kalodata
-- "App&Tools" — TradingView, Contabo, software tools
+- "App&Tools" — TradingView, Contabo, HeyGen, software tools
 - "Installment" — Shopee Installment (any)
 - "Insurance" — Thai Life, Viriyah Insurance
 - "Interest" — Interest, Retail Interest, Interest Rebate
@@ -84,5 +85,8 @@ EXCEPTIONS (use these exact payee values):
 - TikTok Ads → payee = "Alpha-B"
 - Vultr → payee = "Alpha-B"
 - OMISE (when for TikTok Ads) → payee = "Alpha-B"
-- Kalodata → payee = "Alpha-B" (sometimes "Ashira" — if unsure use "Alpha-B")
+- Kalodata → payee = "Alpha-B" (Note: Web Feedback Loop audit_id 6 updated SCB Kalodata 10,797.82 on 2026-07-05 to "Ashira" — check WEB_FEEDBACK_LOOP for latest rule)
 - PTT (Fuel) → payee = "Ashira"
+
+=== WEB FEEDBACK LOOP PRIORITY ===
+If a WEB_FEEDBACK_LOOP block (cc_correction_rules / cc_audit_logs) is provided, treat its payee/category/name rules as highest-priority Ground Truth overriding static defaults above.
