@@ -1118,17 +1118,45 @@ function extractFbMetricsFromHtml(rawHtml) {
     else if (thReactM) ogReactions = parseCompactFbCount(thReactM[1]);
   }
 
+  // 5) Reliable Caption from og:description (or middle og:title segment) without SPA DOM noise
+  let captionFull = '';
+  const ogDescM =
+    raw.match(/<meta[^>]+property=["']og:description["'][^>]*content=["']([^"']+)["']/i) ||
+    raw.match(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:description["']/i) ||
+    raw.match(/<meta[^>]+name=["']description["'][^>]*content=["']([^"']+)["']/i);
+  if (ogDescM && ogDescM[1]) {
+    const cleanedDesc = decodeHtmlEntities(decodeUnicodeEscapes(ogDescM[1]))
+      .replace(/^[\d.,]+\s*(?:[KMB]|พัน|หมื่น|แสน|ล้าน)?\s*(?:views?|plays?|reactions?|ความรู้สึก|ยอดดู)[^|]*\|\s*/i, '')
+      .replace(/\s*\|\s*Facebook.*$/i, '')
+      .trim()
+      .slice(0, 600);
+    if (cleanedDesc.length >= 8 && !isInvalidCompetitorPageName(cleanedDesc)) {
+      captionFull = cleanedDesc;
+    }
+  }
+  if (!captionFull && ogTitle) {
+    const parts = ogTitle.split(/\s*\|\s*/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 3) {
+      const mid = parts.slice(1, -1).join(' | ').trim().slice(0, 600);
+      if (mid.length >= 8 && !isInvalidCompetitorPageName(mid)) {
+        captionFull = mid;
+      }
+    }
+  }
+
   return {
     fb_views: fbViews,
     fb_views_source: ogViews > 0 ? 'og' : jsonViews > 0 ? 'json' : '',
     og_reactions: ogReactions,
     duration_sec: durationSec,
-    competitor_page: competitorPage
+    competitor_page: competitorPage,
+    caption_full: captionFull
   };
 }
 
-function extractShopeeTagFromHtml(rawHtml) {
+function extractShopeeTagFromHtml(rawHtml, targetReelId = '') {
   const raw = String(rawHtml || '');
+  const reelIdHint = String(targetReelId || '').trim();
   const reelBarReactM = raw.match(/"unified_reactors"\s*:\s*\{\s*"count"\s*:\s*(\d+)[\s\S]{0,400}?"__module_operation_FBReelsFeedbackBar_feedback"/);
   const reactM = reelBarReactM || raw.match(/"unified_reactors"\s*:\s*\{\s*"count"\s*:\s*(\d+)/);
   const reelBarCommShareM = raw.match(/"total_comment_count"\s*:\s*(\d+)[\s\S]{0,200}?"share_count_reduced"\s*:\s*"([^"]+)"[\s\S]{0,80}?"fb_reel_react_button"/);
@@ -1153,14 +1181,27 @@ function extractShopeeTagFromHtml(rawHtml) {
     if (!tagTitle && titleCandidate) tagTitle = titleCandidate.trim().slice(0, 180);
   };
 
+  const linkCandidates = [];
   for (const lm of raw.matchAll(/"(?:link_uri|external_url)"\s*:\s*"([^"]+)"/g)) {
     const cleaned = normalizeShopeeShortUrl(lm[1]);
     if (cleaned) {
       const idx = lm.index || 0;
       const chunk = decodeUnicodeEscapes(raw.slice(Math.max(0, idx - 600), Math.min(raw.length, idx + 2200)));
       const tM = chunk.match(/"title"\s*:\s*"([^"]+)"/);
-      pushLink(cleaned, tM ? decodeUnicodeEscapes(tM[1]) : '');
+      const ctxWindow = reelIdHint
+        ? raw.slice(Math.max(0, idx - 15000), Math.min(raw.length, idx + 15000))
+        : '';
+      const nearTarget = Boolean(reelIdHint && ctxWindow.includes(reelIdHint));
+      linkCandidates.push({
+        url: cleaned,
+        title: tM ? decodeUnicodeEscapes(tM[1]) : '',
+        nearTarget
+      });
     }
+  }
+  linkCandidates.sort((a, b) => Number(b.nearTarget) - Number(a.nearTarget));
+  for (const cand of linkCandidates) {
+    pushLink(cand.url, cand.title);
   }
 
   if (!shortUrl) {
@@ -1179,6 +1220,7 @@ function extractShopeeTagFromHtml(rawHtml) {
     all_shopee_links: allLinks,
     product_tag_title: tagTitle,
     competitor_page: fbMeta.competitor_page,
+    caption_full: fbMeta.caption_full || '',
     fb_views: fbMeta.fb_views,
     fb_views_source: fbMeta.fb_views_source,
     duration_sec: fbMeta.duration_sec,
@@ -1204,7 +1246,7 @@ async function scrapeFbWatchFallback(videoId) {
     clearTimeout(timer);
     if (!resp.ok) return {};
     const raw = await resp.text();
-    return extractShopeeTagFromHtml(raw);
+    return extractShopeeTagFromHtml(raw, videoId);
   } catch (_e) {
     return {};
   }
@@ -1231,7 +1273,8 @@ async function scrapeFbReelHtmlAuthenticated(reelUrl) {
     if (resp.url) resolvedUrl = resp.url;
     if (resp.ok) {
       const raw = await resp.text();
-      parsed = extractShopeeTagFromHtml(raw);
+      const reelIdHint = extractFbReelIdFromUrl(resolvedUrl) || extractFbReelIdFromUrl(target);
+      parsed = extractShopeeTagFromHtml(raw, reelIdHint);
     }
   } catch (_e) {}
 
@@ -1259,6 +1302,9 @@ async function scrapeFbReelHtmlAuthenticated(reelUrl) {
     }
     if (!parsed.product_tag_title && watchData.product_tag_title) {
       parsed.product_tag_title = watchData.product_tag_title;
+    }
+    if (!parsed.caption_full && watchData.caption_full) {
+      parsed.caption_full = watchData.caption_full;
     }
     if (!parsed.fb_reactions && watchData.fb_reactions) parsed.fb_reactions = watchData.fb_reactions;
     if (!parsed.fb_comments && watchData.fb_comments) parsed.fb_comments = watchData.fb_comments;
@@ -1343,6 +1389,58 @@ async function scrapeActiveFacebookReelTabImpl(explicitTabId) {
             const seenLinks = new Set();
             let productTagTitle = '';
 
+            const reelIdMatch =
+              location.href.match(/\/(?:reel|videos)\/(\d{6,})/i) ||
+              location.href.match(/[?&]v=(\d{6,})/i);
+            const currentReelId = reelIdMatch ? reelIdMatch[1] : '';
+
+            const isNoiseEl = (el) => {
+              if (!el || typeof el.closest !== 'function') return false;
+              return Boolean(
+                el.closest(
+                  '[role="dialog"], [aria-label*="Messenger" i], [aria-label*="แชท" i], [aria-label*="Chat" i], [data-pagelet*="Chat" i], [data-pagelet*="MWChat" i]'
+                )
+              );
+            };
+
+            const isInViewport = (el) => {
+              if (!el || typeof el.getBoundingClientRect !== 'function') return true;
+              const r = el.getBoundingClientRect();
+              if (r.width === 0 && r.height === 0) return false;
+              return r.bottom >= -40 && r.top <= window.innerHeight + 40;
+            };
+
+            // Locate the active reel container (highest ancestor around visible playing <video> with <=1 <video>)
+            let activeRoot = null;
+            let activeVideo = null;
+            let bestScore = -1;
+            for (const vid of document.querySelectorAll('video')) {
+              if (isNoiseEl(vid)) continue;
+              const r = vid.getBoundingClientRect();
+              const overlapW = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+              const overlapH = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+              const area = overlapW * overlapH;
+              const score = area + (!vid.paused ? 1000000 : 0);
+              if (area > 0 && score > bestScore) {
+                bestScore = score;
+                activeVideo = vid;
+                let node = vid;
+                let bestAncestor = vid;
+                for (let depth = 0; depth < 10 && node && node.parentElement; depth++) {
+                  const parent = node.parentElement;
+                  if (parent === document.body || parent === document.documentElement) break;
+                  if (parent.querySelectorAll('video').length <= 1) {
+                    bestAncestor = parent;
+                    node = parent;
+                  } else {
+                    break;
+                  }
+                }
+                activeRoot = bestAncestor;
+              }
+            }
+            const scopeRoot = activeRoot || document;
+
             const safeDec = (v) => {
               try {
                 return decodeURIComponent(v);
@@ -1393,8 +1491,10 @@ async function scrapeActiveFacebookReelTabImpl(explicitTabId) {
               }
             };
 
-            // 1. Scan anchors & interactive elements (Product Tags on Reels + Pinned Comments)
-            document.querySelectorAll('a[href], [role="link"], [role="button"]').forEach((el) => {
+            // 1. Scan anchors & interactive elements scoped to active reel container (ignore SPA old reels & Messenger)
+            scopeRoot.querySelectorAll('a[href], [role="link"], [role="button"]').forEach((el) => {
+              if (isNoiseEl(el)) return;
+              if (!activeRoot && !isInViewport(el)) return;
               const href = el.getAttribute('href') || el.getAttribute('data-lynx-uri') || '';
               const txt = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim();
               if (/shopee\.co\.th|shp\.ee|l\.facebook\.com\/l\.php|lm\.facebook\.com\/l\.php|flx\/warn/i.test(href)) {
@@ -1428,18 +1528,21 @@ async function scrapeActiveFacebookReelTabImpl(explicitTabId) {
               }
             });
 
-            // 2. Scan visible body text (in case Shopee shortlink is plain text or inside expanded comments)
-            const bodyText = document.body ? document.body.innerText || '' : '';
+            // 2. Scan visible body text scoped to active reel container (never full SPA body when activeRoot exists)
+            const bodyText = activeRoot
+              ? (activeRoot.innerText || '')
+              : (document.body ? document.body.innerText || '' : '');
             const regexAll = /https?:\/\/(?:(?:s|th|shp)\.)?shopee\.co\.th\/[A-Za-z0-9_./?=&-]+|https?:\/\/shp\.ee\/[A-Za-z0-9_-]+/gi;
             let match;
             while ((match = regexAll.exec(bodyText)) !== null) {
               addShopeeUrl(match[0], '');
             }
 
-            // 3. Scan ALL inline JSON scripts for "link_uri" / "external_url" (Facebook Reel embedded Product Tag payload!)
+            // 3. Scan inline JSON scripts ONLY if script belongs to currentReelId (prevents SPA stale tag mismatch!)
             document.querySelectorAll('script').forEach((scr) => {
               const txt = scr.textContent || '';
               if (!txt.includes('shopee.co.th') && !txt.includes('shp.ee')) return;
+              if (currentReelId && !txt.includes(currentReelId)) return;
               for (const lm of txt.matchAll(/"(?:link_uri|external_url)"\s*:\s*"([^"]+)"/g)) {
                 const idx = lm.index || 0;
                 const chunk = decUni(txt.slice(Math.max(0, idx - 600), Math.min(txt.length, idx + 2200)));
@@ -1462,8 +1565,10 @@ async function scrapeActiveFacebookReelTabImpl(explicitTabId) {
               return false;
             };
             let competitorPage = '';
-            const headerLinks = document.querySelectorAll('h2 a[role="link"], h3 a[role="link"], a[role="link"] strong, a[aria-label][href*="facebook.com/"]');
+            const headerLinks = scopeRoot.querySelectorAll('h2 a[role="link"], h3 a[role="link"], a[role="link"] strong, a[aria-label][href*="facebook.com/"]');
             for (const el of headerLinks) {
+              if (isNoiseEl(el)) continue;
+              if (!activeRoot && !isInViewport(el)) continue;
               const t = (el.innerText || el.textContent || '').split('\n')[0].trim();
               if (t && t.length <= 70 && !isBadPageName(t)) {
                 competitorPage = t;
@@ -1480,12 +1585,19 @@ async function scrapeActiveFacebookReelTabImpl(explicitTabId) {
               if (!isBadPageName(cleanedDocTitle)) competitorPage = cleanedDocTitle;
             }
 
-            // 5. Extract Reel Caption
+            // 5. Extract Reel Caption (scoped to activeRoot + viewport, rejecting Messenger/chat noise)
             let captionFull = '';
-            const dirEls = Array.from(document.querySelectorAll('div[dir="auto"], span[dir="auto"]'));
+            const dirEls = Array.from(scopeRoot.querySelectorAll('div[dir="auto"], span[dir="auto"]'));
             for (const el of dirEls) {
+              if (isNoiseEl(el) || !isInViewport(el)) continue;
               const t = (el.innerText || '').trim();
-              if (t.length >= 15 && t.length <= 600 && t !== competitorPage && !/เขียนความคิดเห็น|ตอบกลับ|ดูเพิ่มเติม$/i.test(t)) {
+              if (
+                t.length >= 15 &&
+                t.length <= 600 &&
+                t !== competitorPage &&
+                !/เขียนความคิดเห็น|ตอบกลับ|ดูเพิ่มเติม$/i.test(t) &&
+                !/(?:Message sent|ส่งข้อความ|Active \d+\s*[mh]\s*ago)/i.test(t)
+              ) {
                 if (t.length > captionFull.length) {
                   captionFull = t;
                 }
@@ -1512,9 +1624,10 @@ async function scrapeActiveFacebookReelTabImpl(explicitTabId) {
               return Math.round(n);
             };
 
-            // 6a. Views / duration from inline JSON scripts & video element
+            // 6a. Views / duration from inline JSON scripts & active video element
             document.querySelectorAll('script').forEach((scr) => {
               const txt = scr.textContent || '';
+              if (currentReelId && !txt.includes(currentReelId)) return;
               if (!fbViews) {
                 const vm = txt.match(/"video_view_count"\s*:\s*(\d+)/);
                 if (vm) fbViews = parseInt(vm[1], 10) || 0;
@@ -1528,14 +1641,16 @@ async function scrapeActiveFacebookReelTabImpl(explicitTabId) {
               }
             });
             if (!durationSec) {
-              const vidEl = document.querySelector('video');
+              const vidEl = activeVideo || scopeRoot.querySelector('video') || document.querySelector('video');
               if (vidEl && Number.isFinite(vidEl.duration) && vidEl.duration > 0 && vidEl.duration < 3600) {
                 durationSec = Math.round(vidEl.duration * 10) / 10;
               }
             }
 
-            // 6b. Aria-labels for reactions, comments, shares, views
-            document.querySelectorAll('[aria-label]').forEach((el) => {
+            // 6b. Aria-labels for reactions, comments, shares, views (scoped to active reel container)
+            scopeRoot.querySelectorAll('[aria-label]').forEach((el) => {
+              if (isNoiseEl(el)) return;
+              if (!activeRoot && !isInViewport(el)) return;
               const lbl = el.getAttribute('aria-label') || '';
               if (/ถูกใจ|ความรู้สึก|like|reaction/i.test(lbl) && /\d/.test(lbl) && !fbReactions) {
                 fbReactions = parseCompactCount(lbl);
@@ -1552,9 +1667,11 @@ async function scrapeActiveFacebookReelTabImpl(explicitTabId) {
               }
             });
 
-            // 6c. Fallback visible view count badges in Reel UI (only short leaf nodes)
+            // 6c. Fallback visible view count badges in Reel UI (only short leaf nodes in active container)
             if (!fbViews) {
-              for (const el of document.querySelectorAll('span, div')) {
+              for (const el of scopeRoot.querySelectorAll('span, div')) {
+                if (isNoiseEl(el)) continue;
+                if (!activeRoot && !isInViewport(el)) continue;
                 if (el.children.length > 0) continue;
                 const txt = (el.textContent || '').trim();
                 if (!txt || txt.length > 40) continue;
@@ -1622,7 +1739,7 @@ async function scrapeActiveFacebookReelTabImpl(explicitTabId) {
     all_shopee_links: mergedLinks,
     product_tag_title: mergedTitle,
     competitor_page: mergedPage,
-    caption_full: domScraped?.caption_full || '',
+    caption_full: authScraped?.caption_full || domScraped?.caption_full || '',
     fb_views: Math.max(Number(authScraped?.fb_views) || 0, Number(domScraped?.fb_views) || 0),
     duration_sec: Number(authScraped?.duration_sec) || Number(domScraped?.duration_sec) || 0,
     fb_reactions: Number(authScraped?.fb_reactions) || Number(domScraped?.fb_reactions) || 0,
@@ -1683,6 +1800,43 @@ async function postWebUiJson(endpointPath, body, opts = {}) {
 
 async function getWebUiJson(endpointPath, opts = {}) {
   return await requestWebUiJson('GET', endpointPath, null, opts);
+}
+
+const LOCAL_XCT_SPY_NUDGE_URL = 'http://127.0.0.1:8787/api/ops/spy-nudge';
+
+function extractSpyNudgeSkus(list = []) {
+  const out = [];
+  for (const it of Array.isArray(list) ? list : []) {
+    if (!it || typeof it !== 'object') continue;
+    const rawSku = String(it.sku_code || it.skuCode || '').trim().toUpperCase();
+    const digits = String(it.target_item_id || it.item_id || it.itemId || '').replace(/[^0-9]/g, '');
+    const sku = /^SP\d{4,}$/.test(rawSku) ? rawSku : (digits.length >= 6 ? `SP${digits.slice(-6)}` : '');
+    if (sku && !out.includes(sku)) out.push(sku);
+  }
+  return out.slice(0, 20);
+}
+
+async function nudgeLocalXctSpySync({ action = 'spy_commit', skus = [], count = 0 } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 2500);
+  try {
+    await fetch(LOCAL_XCT_SPY_NUDGE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: `drb_aff_ext_${action}`,
+        skus: Array.isArray(skus) ? skus.slice(0, 20) : [],
+        count: Number(count) || 0,
+        debounce_sec: 10,
+        trigger_prep: true
+      }),
+      signal: ctrl.signal
+    });
+  } catch (_err) {
+    // Silent no-op when XCT :8787 is offline or running on another machine (Watchdog 30m poll acts as safety net)
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function handleMessage(msg, _sender) {
@@ -2207,7 +2361,7 @@ async function handleMessage(msg, _sender) {
         })
       );
 
-      return await postWebUiJson(
+      const res = await postWebUiJson(
         '/api/shopee-aff/spy-collect',
         {
           reels,
@@ -2215,15 +2369,25 @@ async function handleMessage(msg, _sender) {
         },
         { baseUrlOverride: payload?.webUiBaseUrl, timeoutMs: 25000 }
       );
+      if (res?.ok && payload?.resolveOnly === false) {
+        const skus = extractSpyNudgeSkus(res?.items || reels);
+        void nudgeLocalXctSpySync({ action: 'spy_collect', skus, count: skus.length || reels.length });
+      }
+      return res;
     }
 
     case 'SPY_COMMIT_REELS': {
       const items = Array.isArray(payload?.items) ? payload.items : [];
-      return await postWebUiJson(
+      const res = await postWebUiJson(
         '/api/shopee-aff/spy-commit',
         { items },
         { baseUrlOverride: payload?.webUiBaseUrl, timeoutMs: 20000 }
       );
+      if (res?.ok && (Number(res.savedCount) > 0 || Number(res.passedCount) > 0 || items.length > 0)) {
+        const skus = extractSpyNudgeSkus(res?.items || res?.results || items);
+        void nudgeLocalXctSpySync({ action: 'spy_commit', skus, count: Number(res.savedCount) || items.length });
+      }
+      return res;
     }
 
     case 'FAMILY_ENQUEUE': {
@@ -2281,11 +2445,16 @@ async function handleMessage(msg, _sender) {
     }
 
     case 'SPY_SWAP_SHOP': {
-      return await postWebUiJson(
+      const res = await postWebUiJson(
         '/api/shopee-aff/spy-swap-shop',
         payload || {},
         { baseUrlOverride: payload?.webUiBaseUrl, timeoutMs: 20000 }
       );
+      if (res?.ok) {
+        const skus = extractSpyNudgeSkus([res?.item || payload || {}]);
+        void nudgeLocalXctSpySync({ action: 'spy_swap_shop', skus, count: 1 });
+      }
+      return res;
     }
 
     case 'RELOAD_EXTENSION': {
