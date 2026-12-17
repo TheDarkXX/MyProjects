@@ -37,6 +37,11 @@ chrome.runtime.onInstalled.addListener(async () => {
   if (!Array.isArray(data.syncedReports)) {
     await chrome.storage.local.set({ syncedReports: [] });
   }
+  await configureAutoPullAlarm();
+});
+
+chrome.runtime.onStartup?.addListener(() => {
+  configureAutoPullAlarm();
 });
 
 const REAL_OFFER_TTL_MS = 24 * 60 * 60 * 1000;
@@ -2147,15 +2152,42 @@ async function handleMessage(msg, _sender) {
       return await runAutoPullCommissionNow(payload || {});
     }
 
+    case 'AUTO_PULL_ALL_ACCOUNTS_NOW': {
+      return await runWaveboxMultiAccountSweep({
+        ...(payload || {}),
+        silent: false,
+        fast: true
+      });
+    }
+
     case 'GET_REPORT_SYNC_STATE': {
-      const store = await chrome.storage.local.get(['autoPullSettings', 'lastReportSync', 'settings']);
+      const store = await chrome.storage.local.get([
+        'autoPullSettings',
+        'lastReportSync',
+        'lastMultiAccountSync',
+        'settings'
+      ]);
       const autoPullSettings = {
         enabled: true,
+        scheduleSlots: DEFAULT_AUTO_PULL_SLOTS,
+        scheduledDays: 3,
         intervalMin: 30,
         accountLabel: 'DRB',
         days: 30,
         ...(store?.autoPullSettings || {})
       };
+      let scheduledAlarms = [];
+      try {
+        const allAlarms = (await chrome.alarms?.getAll?.()) || [];
+        scheduledAlarms = allAlarms
+          .filter((a) => String(a?.name || '').startsWith(AUTO_PULL_SLOT_PREFIX))
+          .map((a) => {
+            const raw = String(a.name).slice(AUTO_PULL_SLOT_PREFIX.length);
+            const slot = raw.length === 4 ? `${raw.slice(0, 2)}:${raw.slice(2, 4)}` : raw;
+            return { name: a.name, slot, scheduledTime: a.scheduledTime };
+          })
+          .sort((a, b) => Number(a.scheduledTime || 0) - Number(b.scheduledTime || 0));
+      } catch (_e) {}
       let dbStatus = null;
       let campaignReport = null;
       if (payload?.fetchServer !== false) {
@@ -2180,7 +2212,7 @@ async function handleMessage(msg, _sender) {
           };
           const [stRes, campRes] = await Promise.allSettled([
             fetchJsonWithTimeout('/api/shopee-aff/report-sync-status'),
-            fetchJsonWithTimeout('/api/shopee-aff/campaign-report?sub_id1=16NOV26FBRAD')
+            fetchJsonWithTimeout('/api/shopee-aff/campaign-report?sub_id1=16DEC26FBRAD')
           ]);
           if (stRes.status === 'fulfilled') dbStatus = stRes.value;
           if (campRes.status === 'fulfilled') campaignReport = campRes.value;
@@ -2190,6 +2222,8 @@ async function handleMessage(msg, _sender) {
         ok: true,
         autoPullSettings,
         lastReportSync: store?.lastReportSync || null,
+        lastMultiAccountSync: store?.lastMultiAccountSync || null,
+        scheduledAlarms,
         dbStatus,
         campaignReport
       };
@@ -2199,6 +2233,8 @@ async function handleMessage(msg, _sender) {
       const store = await chrome.storage.local.get(['autoPullSettings']);
       const merged = {
         enabled: true,
+        scheduleSlots: DEFAULT_AUTO_PULL_SLOTS,
+        scheduledDays: 3,
         intervalMin: 30,
         accountLabel: 'DRB',
         days: 30,
@@ -2479,9 +2515,37 @@ async function handleMessage(msg, _sender) {
 }
 
 // ============================================================================
-// AUTO-PULL SHOPEE COMMISSION & CLICKS -> aff.db (v2.14.0)
+// AUTO-PULL SHOPEE COMMISSION & CLICKS -> aff.db (v2.16.0 Wavebox Multi-Account)
 // ============================================================================
 const AUTO_PULL_ALARM_NAME = 'drb_auto_pull_commission';
+const AUTO_PULL_SLOT_PREFIX = 'drb_auto_pull_slot_';
+const DEFAULT_AUTO_PULL_SLOTS = ['11:00', '12:15'];
+let inFlightAutoSweep = null;
+
+function computeNextBkkSlotEpochMs(hour, minute, nowMs = Date.now()) {
+  const bkkNow = new Date(nowMs + 7 * 3600 * 1000);
+  const y = bkkNow.getUTCFullYear();
+  const m = bkkNow.getUTCMonth();
+  const d = bkkNow.getUTCDate();
+  let targetMs = Date.UTC(y, m, d, hour, minute, 0, 0) - 7 * 3600 * 1000;
+  if (targetMs <= nowMs + 15000) {
+    targetMs += 86400 * 1000;
+  }
+  return targetMs;
+}
+
+function parseAutoPullSlot(slotStr) {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*$/.exec(String(slotStr || ''));
+  if (!m) return null;
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+  const hh = String(hour).padStart(2, '0');
+  const mm = String(minute).padStart(2, '0');
+  return { hour, minute, hh, mm, label: `${hh}:${mm}` };
+}
 
 async function configureAutoPullAlarm(cfg = null) {
   try {
@@ -2489,20 +2553,269 @@ async function configureAutoPullAlarm(cfg = null) {
     let settings = cfg;
     if (!settings) {
       const store = await chrome.storage.local.get(['autoPullSettings']);
-      settings = { enabled: true, intervalMin: 30, accountLabel: 'DRB', days: 30, ...(store?.autoPullSettings || {}) };
+      settings = {
+        enabled: true,
+        scheduleSlots: DEFAULT_AUTO_PULL_SLOTS,
+        scheduledDays: 3,
+        accountLabel: 'DRB',
+        days: 30,
+        ...(store?.autoPullSettings || {})
+      };
     }
     await chrome.alarms.clear(AUTO_PULL_ALARM_NAME);
+    const existing = (await chrome.alarms.getAll?.()) || [];
+    for (const al of existing) {
+      if (String(al?.name || '').startsWith(AUTO_PULL_SLOT_PREFIX)) {
+        await chrome.alarms.clear(al.name);
+      }
+    }
     if (settings.enabled !== false) {
-      const periodInMinutes = Math.max(5, Math.min(180, Number(settings.intervalMin || 30)));
-      chrome.alarms.create(AUTO_PULL_ALARM_NAME, { periodInMinutes });
+      const slots = Array.isArray(settings.scheduleSlots) && settings.scheduleSlots.length
+        ? settings.scheduleSlots
+        : DEFAULT_AUTO_PULL_SLOTS;
+      const seen = new Set();
+      for (const rawSlot of slots) {
+        const parsed = parseAutoPullSlot(rawSlot);
+        if (!parsed || seen.has(parsed.label)) continue;
+        seen.add(parsed.label);
+        const alarmName = `${AUTO_PULL_SLOT_PREFIX}${parsed.hh}${parsed.mm}`;
+        const when = computeNextBkkSlotEpochMs(parsed.hour, parsed.minute);
+        chrome.alarms.create(alarmName, { when });
+      }
     }
   } catch (_e) {}
+}
+
+async function navigateAffTabAndSettle(tabId, targetUrl, settleMs = 3500) {
+  try {
+    await chrome.tabs.update(tabId, { url: targetUrl });
+    const loadRes = await waitForTabComplete(tabId, 12000);
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) {
+      return { ok: false, securityCheck: false, error: 'แท็บถูกปิดระหว่างโหลดหน้า' };
+    }
+    if (loadRes?.securityCheck || isSecurityOrLoginUrl(tab.url)) {
+      return { ok: false, securityCheck: true, url: tab.url || '', error: 'ติดหน้า Login/Security Check — ต้องกดผ่านเอง' };
+    }
+    if (settleMs > 0) {
+      await new Promise((r) => setTimeout(r, settleMs));
+    }
+    const postTab = await chrome.tabs.get(tabId).catch(() => tab);
+    if (isSecurityOrLoginUrl(postTab?.url)) {
+      return { ok: false, securityCheck: true, url: postTab.url || '', error: 'ติดหน้า Login/Security Check — ต้องกดผ่านเอง' };
+    }
+    return { ok: true, securityCheck: false, tab: postTab };
+  } catch (err) {
+    return { ok: false, securityCheck: false, error: err?.message || String(err) };
+  }
+}
+
+async function pullAffTabDualReports(tab, { days = 3, autoSleep = true, wasActiveInFocusedWin = false, silent = true, seenStores = new Set(), syncedAccounts = new Set(), fallbackAccountLabel = 'DRB' } = {}) {
+  const tabId = tab?.id;
+  if (!tabId) {
+    return { ok: false, skipped: true, reason: 'missing_tab_id' };
+  }
+  const cookieStoreId = String(tab.cookieStoreId || '').trim();
+  if (cookieStoreId && seenStores.has(cookieStoreId)) {
+    return { ok: true, skipped: true, reason: 'duplicate_container', tabId };
+  }
+
+  const sleepBackIfSafe = async () => {
+    if (autoSleep && !wasActiveInFocusedWin) {
+      await chrome.tabs.discard(tabId).catch(() => {});
+    }
+  };
+
+  if (isSecurityOrLoginUrl(tab.url)) {
+    return { ok: false, tabId, accountLabel: '', securityCheck: true, error: 'ติดหน้า Login/Security Check — ต้องกดผ่านเอง' };
+  }
+
+  // Step 1: Load Click Report inside the tab's existing Wavebox Cookie Container
+  const navClick = await navigateAffTabAndSettle(tabId, 'https://affiliate.shopee.co.th/report/click_report', 3500);
+  if (!navClick.ok) {
+    return { ok: false, tabId, accountLabel: '', securityCheck: Boolean(navClick.securityCheck), error: navClick.error };
+  }
+
+  const det = await sendToAffTabWithReinject(tabId, { action: 'GET_ACTIVE_SHOPEE_ACCOUNT' }).catch(() => null);
+  const acctFromDom = det?.ok && det.accountLabel ? String(det.accountLabel) : '';
+  if (acctFromDom && syncedAccounts.has(acctFromDom)) {
+    await sleepBackIfSafe();
+    return { ok: true, skipped: true, reason: 'duplicate_account', accountLabel: acctFromDom, tabId };
+  }
+
+  // Step 2: Load Conversion Report on the same tab so SPA fires both templates & page captures
+  const navConv = await navigateAffTabAndSettle(tabId, 'https://affiliate.shopee.co.th/report/conversion_report', 3500);
+  if (!navConv.ok) {
+    return { ok: false, tabId, accountLabel: acctFromDom, securityCheck: Boolean(navConv.securityCheck), error: navConv.error };
+  }
+
+  // Step 3: Pull Clicks + Conversions for the configured window
+  const pullRes = await sendToAffTabWithReinject(tabId, {
+    action: 'PULL_SHOPEE_REPORTS',
+    days
+  });
+
+  if (!pullRes || !pullRes.ok) {
+    const sec = Boolean(pullRes?.securityCheck);
+    if (!sec) await sleepBackIfSafe();
+    return {
+      ok: false,
+      tabId,
+      accountLabel: acctFromDom,
+      securityCheck: sec,
+      error: pullRes?.error || 'ไม่สามารถดึงรายงานจากแท็บ affiliate.shopee.co.th ได้'
+    };
+  }
+
+  const convLen = Array.isArray(pullRes.conversions) ? pullRes.conversions.length : 0;
+  const clickLen = Array.isArray(pullRes.clicks) ? pullRes.clicks.length : 0;
+  const dailyLen = Array.isArray(pullRes.daily) ? pullRes.daily.length : 0;
+  const accountLabel = pullRes.detectedAccount || acctFromDom || fallbackAccountLabel || 'DRB';
+
+  let pushRes = null;
+  if (convLen > 0 || clickLen > 0 || dailyLen > 0) {
+    pushRes = await handleMessage({
+      action: 'PUSH_REPORT_TO_WEBUI',
+      payload: {
+        source: silent ? 'auto_alarm_wavebox' : 'manual_sweep_wavebox',
+        accountLabel,
+        detectedAccount: accountLabel,
+        date: pullRes.date,
+        conversions: pullRes.conversions,
+        clicks: pullRes.clicks,
+        daily: pullRes.daily,
+        totalCommission: pullRes.totalCommission,
+        orderCount: pullRes.orderCount
+      }
+    });
+  }
+
+  syncedAccounts.add(accountLabel);
+  if (cookieStoreId) seenStores.add(cookieStoreId);
+  await sleepBackIfSafe();
+
+  return {
+    ok: true,
+    skipped: false,
+    tabId,
+    accountLabel,
+    empty: convLen === 0 && clickLen === 0 && dailyLen === 0,
+    conversions: convLen,
+    clicks: clickLen,
+    daily: dailyLen,
+    totalCommission: Number(pullRes.totalCommission || 0),
+    syncedToServer: Boolean(pushRes?.syncedToServer),
+    serverRes: pushRes?.serverRes || null,
+    serverError: pushRes?.serverError || ''
+  };
+}
+
+async function runWaveboxMultiAccountSweep(options = {}) {
+  if (inFlightAutoSweep) {
+    return await inFlightAutoSweep;
+  }
+
+  inFlightAutoSweep = (async () => {
+    const store = await chrome.storage.local.get(['autoPullSettings']);
+    const cfg = {
+      enabled: true,
+      scheduleSlots: DEFAULT_AUTO_PULL_SLOTS,
+      scheduledDays: 3,
+      accountLabel: 'DRB',
+      days: 30,
+      ...(store?.autoPullSettings || {})
+    };
+
+    if (options?.silent && cfg.enabled === false) {
+      return { ok: false, skipped: true, reason: 'disabled', accounts: [] };
+    }
+
+    const days = Math.max(1, Math.min(90, Number(options?.days || cfg.scheduledDays || 3)));
+    const autoSleep = options?.autoSleep !== false;
+    const fast = Boolean(options?.fast);
+    const staggerMinMs = fast ? 2000 : 8000;
+    const staggerMaxMs = fast ? 3500 : 15000;
+
+    const allTabs = await findOpenAffTabs();
+    if (!allTabs.length) {
+      const emptySummary = {
+        ok: false,
+        at: new Date().toISOString(),
+        triggerSlot: options?.triggerSlot || (options?.silent ? 'alarm' : 'manual'),
+        days,
+        totalTabs: 0,
+        accounts: [],
+        syncedCount: 0,
+        securityWarnings: 0,
+        error: 'ไม่พบแท็บ affiliate.shopee.co.th ใน Wavebox (เปิดทิ้งไว้ Container ละ 1 แท็บแล้วปล่อยหลับได้เลย)'
+      };
+      await chrome.storage.local.set({ lastMultiAccountSync: emptySummary });
+      return emptySummary;
+    }
+
+    let focusedWinId = null;
+    try {
+      const fWin = await chrome.windows?.getLastFocused?.();
+      if (fWin?.focused && typeof fWin.id === 'number') focusedWinId = fWin.id;
+    } catch (_e) {}
+
+    const syncedAccounts = new Set();
+    const seenStores = new Set();
+    const results = [];
+
+    for (let i = 0; i < allTabs.length; i++) {
+      const tab = allTabs[i];
+      const wasActiveInFocusedWin = Boolean(
+        tab.active && focusedWinId !== null && tab.windowId === focusedWinId
+      );
+      const res = await pullAffTabDualReports(tab, {
+        days,
+        autoSleep,
+        wasActiveInFocusedWin,
+        silent: Boolean(options?.silent),
+        seenStores,
+        syncedAccounts,
+        fallbackAccountLabel: cfg.accountLabel || 'DRB'
+      });
+      if (!res.skipped) {
+        results.push(res);
+      }
+      if (i < allTabs.length - 1 && !res.skipped) {
+        const gap = staggerMinMs + Math.floor(Math.random() * (staggerMaxMs - staggerMinMs + 1));
+        await new Promise((r) => setTimeout(r, gap));
+      }
+    }
+
+    const syncedCount = results.filter((r) => r.ok && r.syncedToServer).length;
+    const securityWarnings = results.filter((r) => r.securityCheck).length;
+    const summary = {
+      ok: syncedCount > 0 || (results.length > 0 && results.every((r) => r.ok)),
+      at: new Date().toISOString(),
+      triggerSlot: options?.triggerSlot || (options?.silent ? 'alarm' : 'manual'),
+      days,
+      totalTabs: allTabs.length,
+      accounts: results,
+      syncedCount,
+      securityWarnings,
+      error: results.find((r) => !r.ok)?.error || ''
+    };
+    await chrome.storage.local.set({ lastMultiAccountSync: summary });
+    return summary;
+  })();
+
+  try {
+    return await inFlightAutoSweep;
+  } finally {
+    inFlightAutoSweep = null;
+  }
 }
 
 async function runAutoPullCommissionNow(options = {}) {
   const store = await chrome.storage.local.get(['autoPullSettings']);
   const cfg = {
     enabled: true,
+    scheduleSlots: DEFAULT_AUTO_PULL_SLOTS,
+    scheduledDays: 3,
     intervalMin: 30,
     accountLabel: 'DRB',
     days: 30,
@@ -2577,11 +2890,12 @@ async function runAutoPullCommissionNow(options = {}) {
     };
   }
 
+  const resolvedAccountLabel = pullRes.detectedAccount || cfg.accountLabel || 'DRB';
   const pushRes = await handleMessage({
     action: 'PUSH_REPORT_TO_WEBUI',
     payload: {
       source: options?.silent ? 'auto_alarm' : (pullRes.source || 'manual_pull'),
-      accountLabel: pullRes.detectedAccount || cfg.accountLabel || 'DRB',
+      accountLabel: resolvedAccountLabel,
       detectedAccount: pullRes.detectedAccount || '',
       date: pullRes.date,
       conversions: pullRes.conversions,
@@ -2596,7 +2910,7 @@ async function runAutoPullCommissionNow(options = {}) {
     ok: true,
     empty: false,
     source: pullRes.source,
-    accountLabel: cfg.accountLabel || 'DRB',
+    accountLabel: resolvedAccountLabel,
     conversions: convLen,
     clicks: clickLen,
     daily: dailyLen,
@@ -2608,8 +2922,17 @@ async function runAutoPullCommissionNow(options = {}) {
 }
 
 chrome.alarms?.onAlarm?.addListener((alarm) => {
-  if (alarm?.name === AUTO_PULL_ALARM_NAME) {
-    runAutoPullCommissionNow({ silent: true }).catch(() => {});
+  const name = String(alarm?.name || '');
+  if (name.startsWith(AUTO_PULL_SLOT_PREFIX)) {
+    const raw = name.slice(AUTO_PULL_SLOT_PREFIX.length);
+    const slotStr = raw.length === 4 ? `${raw.slice(0, 2)}:${raw.slice(2, 4)}` : raw;
+    configureAutoPullAlarm().catch(() => {});
+    runWaveboxMultiAccountSweep({ silent: true, triggerSlot: slotStr, autoSleep: true }).catch(() => {});
+    return;
+  }
+  if (name === AUTO_PULL_ALARM_NAME) {
+    configureAutoPullAlarm().catch(() => {});
+    runWaveboxMultiAccountSweep({ silent: true, triggerSlot: 'legacy', autoSleep: true }).catch(() => {});
   }
 });
 

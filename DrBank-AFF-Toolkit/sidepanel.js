@@ -300,6 +300,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const res = await ns.sendMessage('GET_REPORT_SYNC_STATE', { fetchServer });
       const cfg = res?.autoPullSettings || { enabled: true, accountLabel: 'DRB', days: 30 };
       const last = res?.lastReportSync || null;
+      const lastMulti = res?.lastMultiAccountSync || null;
+      const alarms = Array.isArray(res?.scheduledAlarms) ? res.scheduledAlarms : [];
       const db = res?.dbStatus || null;
       const camp = res?.campaignReport || null;
       if (toggleEl) toggleEl.checked = cfg.enabled !== false;
@@ -307,6 +309,25 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (daysEl && cfg.days) daysEl.value = String(cfg.days);
 
       const lines = [];
+      if (alarms.length && cfg.enabled !== false) {
+        const slotList = alarms.map((a) => `${a.slot} น.`).join(', ');
+        lines.push(`⏰ รอบปลุก Wavebox ถัดไป: <b>${slotList}</b>`);
+      }
+      if (lastMulti && lastMulti.at) {
+        const tm = new Date(lastMulti.at).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+        const accts = Array.isArray(lastMulti.accounts) ? lastMulti.accounts : [];
+        if (accts.length) {
+          const parts = accts.map((a) => {
+            const nm = a.accountLabel || `Tab#${a.tabId}`;
+            if (a.securityCheck) return `⚠️ ${nm}: ติด Login/Captcha`;
+            if (!a.ok) return `❌ ${nm}: ${a.error || 'พัง'}`;
+            return `${a.syncedToServer ? '🟢' : '⚠️'} ${nm} (${a.clicks} คลิก / ${a.conversions} ออเดอร์)`;
+          });
+          lines.push(`🌐 กวาดครบ Wavebox (${tm}): ${parts.join(' · ')}`);
+        } else if (lastMulti.error) {
+          lines.push(`⚠️ กวาด Wavebox (${tm}): ${lastMulti.error}`);
+        }
+      }
       if (last && last.at) {
         const t = new Date(last.at).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
         if (last.syncedToServer) {
@@ -445,7 +466,38 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  async function triggerAutoPullAllAccounts() {
+    const btn = document.getElementById('drb-autopull-btn-all');
+    const daysEl = document.getElementById('drb-autopull-days');
+    const days = Math.max(1, Math.min(90, Number(daysEl?.value || 3)));
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ กำลังวนปลุกทุกบัญชีใน Wavebox...';
+    }
+    try {
+      const res = await ns.sendMessage('AUTO_PULL_ALL_ACCOUNTS_NOW', { days });
+      const accts = Array.isArray(res?.accounts) ? res.accounts : [];
+      if (res?.syncedCount > 0) {
+        const totalClicks = accts.reduce((s, a) => s + Number(a.clicks || 0), 0);
+        const totalConv = accts.reduce((s, a) => s + Number(a.conversions || 0), 0);
+        const warnTxt = res.securityWarnings > 0 ? ` (⚠️ ติดตรวจ ${res.securityWarnings} บัญชี)` : '';
+        ns.showToast(`🌐 ซิงก์ครบ ${res.syncedCount}/${accts.length} บัญชี: ${totalClicks.toLocaleString()} คลิก · ${totalConv} ออเดอร์${warnTxt}`);
+      } else {
+        ns.showToast(`⚠️ ${res?.error || 'ยังไม่พบแท็บ affiliate.shopee.co.th ใน Wavebox'}`);
+      }
+      await refreshAutoPullUI(true);
+    } catch (err) {
+      ns.showToast(`❌ ${err?.message || 'เกิดข้อผิดพลาดขณะกวาด Wavebox'}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🌐 กวาดครบทุกบัญชีใน Wavebox (DRB / Namcha / Ashira)';
+      }
+    }
+  }
+
   document.getElementById('drb-autopull-btn-now')?.addEventListener('click', triggerAutoPullNow);
+  document.getElementById('drb-autopull-btn-all')?.addEventListener('click', triggerAutoPullAllAccounts);
   document.getElementById('drb-aff-btn-sync-report')?.addEventListener('click', triggerAutoPullNow);
   document.getElementById('drb-autopull-btn-open-report')?.addEventListener('click', () => {
     chrome.tabs.create({ url: 'https://affiliate.shopee.co.th/report/conversion_report' });

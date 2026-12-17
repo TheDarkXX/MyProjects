@@ -381,7 +381,7 @@
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:14px;flex-wrap:wrap;">
             <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
               <input type="checkbox" id="drb-autopull-toggle" checked>
-              <span>ดูดอัตโนมัติ (เปิดหน้า AFF + ทุก 30 นาที)</span>
+              <span>ดูดอัตโนมัติทุกบัญชีใน Wavebox (11:00 &amp; 12:15 น. · ดูดเสร็จพับหลับ)</span>
             </label>
           </div>
 
@@ -396,6 +396,7 @@
               <option value="Ashira">บัญชี: Ashira</option>
             </select>
             <select id="drb-autopull-days" title="ช่วงวันย้อนหลัง" style="font-size:13.5px;padding:6px 8px;border-radius:7px;border:1px solid var(--sp-border,#d1d5db);background:var(--sp-bg,#fff);color:var(--sp-text,#111);font-weight:600;">
+              <option value="3">ย้อนหลัง 3 วัน</option>
               <option value="7">ย้อนหลัง 7 วัน</option>
               <option value="14">ย้อนหลัง 14 วัน</option>
               <option value="30" selected>ย้อนหลัง 30 วัน</option>
@@ -404,6 +405,10 @@
 
           <button type="button" class="sp-tool-btn sp-tool-btn--featured" id="drb-autopull-btn-now" style="width:100%;padding:10px 12px;font-size:14px;">
             ⚡ ดูดยอดคอม + คลิก ➔ aff.db ตอนนี้
+          </button>
+
+          <button type="button" class="sp-ghost-sm-btn" id="drb-autopull-btn-all" style="width:100%;padding:8px 10px;font-size:13.5px;font-weight:700;">
+            🌐 กวาดครบทุกบัญชีใน Wavebox (DRB / Namcha / Ashira)
           </button>
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
@@ -422,7 +427,7 @@
 
         <div class="sp-card" style="display:flex;flex-direction:column;gap:8px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-            <div style="font-size:15px;font-weight:800;">📡 Live aff.db Health (16NOV26FBRAD)</div>
+            <div style="font-size:15px;font-weight:800;">📡 Live aff.db Health (16DEC26FBRAD)</div>
             <button type="button" class="sp-ghost-sm-btn" id="drb-autopull-btn-refresh" title="รีเฟรชยอดล่าสุดจาก VPS aff.db" style="font-size:13px;padding:5px 9px;">↻ เช็กยอด</button>
           </div>
           <div id="drb-autopull-campaign-health" style="font-size:15px;color:var(--sp-text,#111827);line-height:1.6;">
