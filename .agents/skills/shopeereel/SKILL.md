@@ -291,19 +291,22 @@ Use the 3 attached images as the exact keyframes for Shot 1, Shot 2, and Shot 3.
 4. **กรณีรันผ่าน Meta AI Playwright CDP (`:9222`):**
    - ดึงพอร์ตตามลำดับ `:9225` (Bot Chrome) → `:9222` → `User Data/DevToolsActivePort`, ใช้ `:visible` selector เท่านั้นเพื่อข้าม hidden `<textarea>`, เช็ก `len(text) >= 20` ก่อนกดส่ง และหากเจอ `"video generation quota is exhausted"` หรือ `"You reached your limit"` ให้หยุดและแจ้งสลับมาใช้ Google Flow Omni ทันที
 
-### 7.5 ท่อ Meta Auto Extension v1.4.1, 3-Tier Video QA & มาตรฐาน 3 บัญชี (`DRB` · `Namcha` · `Ashira`)
+### 7.5 ท่อ Meta Auto Extension v1.6.0, Light Director Prompt v2, Linear Arc & มาตรฐาน 3 บัญชี (`DRB` · `Namcha` · `Ashira`)
 > **คัมภีร์ฉบับเต็ม (Single Source of Truth):** [`rules/16_Master_Batch_Production_Posting_And_3Account_Bible.md`](file:///c:/My%20Claw/Openclaw-VPS/10M_Project/Shopee_Aff/rules/16_Master_Batch_Production_Posting_And_3Account_Bible.md)
 
-1. **ไม่ต้องพ่นตารางรอเจน 2 โหมดลงแชทแล้ว:** ให้บันทึกตาราง Excel-Like ````tsv` ลง `Meta_AI_2Scene_10s_Ready_Prompts.md` แล้วส่งคิวผ่าน **`Meta Auto Extension v1.4.1`** (`python tools/meta_ext_bridge.py` ที่ `http://127.0.0.1:8765`) โดยแนบไฟล์เดี่ยวไร้ขอบขาว (`p1..p3` ซีน 1 · `p4..p6` ซีน 2) ห้ามแนบ `2x2 Clean Ref Grid` เด็ดขาด!
+1. **ไม่ต้องพ่นตารางรอเจน 2 โหมดลงแชทแล้ว:** ให้บันทึกตาราง Excel-Like ````tsv` ลง `Meta_AI_2Scene_10s_Ready_Prompts.md` แล้วส่งคิวผ่าน **`Meta Auto Extension v1.6.0`** (`python tools/meta_ext_bridge.py` ที่ `http://127.0.0.1:8765`, รองรับ `GET /api/inbox` + 1-Click `⚡ แทนที่ & รันทันที` + Run Dock ลอยถาวร) โดยแนบไฟล์เดี่ยวไร้ขอบขาว (`p1..p3` ซีน 1 · `p4..p6` ซีน 2) ห้ามแนบ `2x2 Clean Ref Grid` เด็ดขาด!
 2. **ผัง 3 บัญชี × 6 เพจ (`<page>/v<N>/` + บังคับ `-v1` เสมอ):**
    - `DRB` (`aidrb...`): `porbaan/v1..v3` + `homebody/v4..v6` (มือชาย + เสียงชายวัย 45–50)
-   - `Namcha` (`ainam...`): `namcha2kids/v7..v9` + `luxury100/v10..v12` (มือหญิงสะอาด + เสียงป้าข้างบ้าน 45–55 ซื่อๆ บ้านๆ)
+   - `Namcha` (`ainam...`): `namcha2kids/v7..v9` + `luxury100/v10..v12` (มือหญิงสะอาด + เสียงป้า 58–62 บ้านๆ ตื่นเต้นว้าว 3 วิแรก · สูตร **Light & Clean Director Prompt v2** + `เอฟเฟกต์สมจริงตามบริบท`)
    - `Ashira` (`aiash...`): `ashira_p1/v13..v15` + `ashira_p2/v16..v18` (กฎดองสิทธิ์ พ.ย. ห้ามยิงเกิน 20 vis/วัน หรือ 30 ออเดอร์)
-3. **กฎ `TTS-Safe Thai Karaoke`:** บทพากย์ `110–120 ตัวอักษร/ซีน` (ไม่นับวรรค), **ห้ามใช้ไม้ยมก `ๆ` 100%**, แปลงคำทับศัพท์เป็นคำอ่านไทยอ่านคล่อง แต่ **ห้ามลดเกรดสเปกจริง** (เช่น ห้ามแก้ `สเตนเลส` เป็น `เหล็ก`)
-4. **รวมคลิป + ตรวจจับผิดวิดีโอตาทิพย์ 3 เกรด + ซ่อมเฉพาะซีน (`Single-Scene Repair-Merge`):**
+3. **กฎ `Linear Emotional Arc` (เลิกช็อตซิงก์ล้างจาน Default):** ห้ามโดดจากอาหารไปอ่างล้างจานใน `p5` (ยกเว้นสินค้าสายทำความสะอาด) — ให้ `p5` อยู่บนโต๊ะ/เคาน์เตอร์เดิมเสมอ (เช็ดปาดเดียวเกลี้ยง / ความจุเต็มโต๊ะ / ดีเทลวัสดุแข็งแรง / หูจับไม่ร้อน / วางเก็บกะทัดรัด)
+4. **กฎ `TTS-Safe Thai Karaoke` + `Zero Brand Name` + `2-Layer VO Double-Recheck Gate`:**
+   - ความยาว `DRB 110–120` / `Namcha 90–115` ตัวอักษร (ไม่นับวรรค), **ห้าม `ๆ` 100%**, **ห้ามพูดชื่อแบรนด์สินค้า** (ใช้ `ตัวนี้ / ใบนี้ / อันนี้`), ห้ามลดเกรดสเปก, Zero Spoken CTA
+   - รันตรวจก่อนเจนจริงทุกครั้งด้วย `python tools/meta_ext_bridge.py --lint-queue` + `/humanizer` Read-Aloud Audit
+5. **รวมคลิป + ตรวจจับผิดวิดีโอตาทิพย์ 3 เกรด + ซ่อมเฉพาะซีน (`Single-Scene Repair-Merge`):**
    ```powershell
    python "C:\My Claw\Openclaw-VPS\tools\shopee_meta_pipeline.py" --merge-queue
    python "C:\My Claw\Openclaw-VPS\tools\shopee_video_qa.py" --queue-failed
    ```
    - แบ่งเกรด `🟢 PASS` / `🟡 MINOR (ปล่อยผ่านลงแอดได้)` / `🔴 CRITICAL (ส่งเฉพาะซีนที่พังเข้าคิวซ่อม Meta Auto)`
-5. **สูตรคัดสินค้าทำเงิน (`v2.14.0`):** ใช้ `2-Stage Signal Gate` (`extra > 0`, `คอม ≥ ฿20`, `ยอดขาย > 0`, `Grade A: ขาย ≥ 100` / `Grade B: คอม ≥ ฿100 & ราคา ≤ ฿3,000 & ขาย ≥ 30`) + กด `🔎 หาร้านขายดีแทน` (`Best-Shop Swap`) สำหรับคลิปไวรัลที่ร้านต้นฉบับยอดขาย 0!
+6. **สูตรคัดสินค้าทำเงิน (`v2.14.0`):** ใช้ `2-Stage Signal Gate` (`extra > 0`, `คอม ≥ ฿20`, `ยอดขาย > 0`, `Grade A: ขาย ≥ 100` / `Grade B: คอม ≥ ฿100 & ราคา ≤ ฿3,000 & ขาย ≥ 30`) + กด `🔎 หาร้านขายดีแทน` (`Best-Shop Swap`) สำหรับคลิปไวรัลที่ร้านต้นฉบับยอดขาย 0!
