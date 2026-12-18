@@ -2167,7 +2167,7 @@ async function handleMessage(msg, _sender) {
         'lastMultiAccountSync',
         'settings'
       ]);
-      const autoPullSettings = {
+      const rawSettings = {
         enabled: true,
         scheduleSlots: DEFAULT_AUTO_PULL_SLOTS,
         scheduledDays: 3,
@@ -2175,6 +2175,11 @@ async function handleMessage(msg, _sender) {
         accountLabel: 'DRB',
         days: 30,
         ...(store?.autoPullSettings || {})
+      };
+      const normSlots = normalizeAutoPullSlots(rawSettings.scheduleSlots);
+      const autoPullSettings = {
+        ...rawSettings,
+        scheduleSlots: normSlots.slots
       };
       let scheduledAlarms = [];
       try {
@@ -2241,6 +2246,11 @@ async function handleMessage(msg, _sender) {
         ...(store?.autoPullSettings || {}),
         ...(payload || {})
       };
+      if (!Array.isArray(payload?.scheduleSlots) || payload.scheduleSlots.length === 0) {
+        merged.scheduleSlots = normalizeAutoPullSlots(merged.scheduleSlots).slots;
+      } else {
+        merged.scheduleSlots = normalizeAutoPullSlots(payload.scheduleSlots).slots;
+      }
       await chrome.storage.local.set({ autoPullSettings: merged });
       await configureAutoPullAlarm(merged);
       return { ok: true, autoPullSettings: merged };
@@ -2515,11 +2525,12 @@ async function handleMessage(msg, _sender) {
 }
 
 // ============================================================================
-// AUTO-PULL SHOPEE COMMISSION & CLICKS -> aff.db (v2.16.0 Wavebox Multi-Account)
+// AUTO-PULL SHOPEE COMMISSION & CLICKS -> aff.db (v2.16.1 Wavebox Multi-Account)
 // ============================================================================
 const AUTO_PULL_ALARM_NAME = 'drb_auto_pull_commission';
 const AUTO_PULL_SLOT_PREFIX = 'drb_auto_pull_slot_';
-const DEFAULT_AUTO_PULL_SLOTS = ['11:00', '12:15'];
+const DEFAULT_AUTO_PULL_SLOTS = ['11:00', '12:20', '16:50'];
+const LEGACY_DEFAULT_AUTO_PULL_SLOTS = ['11:00', '12:15'];
 let inFlightAutoSweep = null;
 
 function computeNextBkkSlotEpochMs(hour, minute, nowMs = Date.now()) {
@@ -2547,20 +2558,43 @@ function parseAutoPullSlot(slotStr) {
   return { hour, minute, hh, mm, label: `${hh}:${mm}` };
 }
 
+function normalizeAutoPullSlots(rawSlots) {
+  const parsedLabels = [];
+  const seen = new Set();
+  if (Array.isArray(rawSlots)) {
+    for (const raw of rawSlots) {
+      const parsed = parseAutoPullSlot(raw);
+      if (parsed && !seen.has(parsed.label)) {
+        seen.add(parsed.label);
+        parsedLabels.push(parsed.label);
+      }
+    }
+  }
+  const isLegacyPair =
+    parsedLabels.length === LEGACY_DEFAULT_AUTO_PULL_SLOTS.length &&
+    LEGACY_DEFAULT_AUTO_PULL_SLOTS.every((s) => seen.has(s));
+  if (parsedLabels.length === 0 || isLegacyPair) {
+    return { slots: [...DEFAULT_AUTO_PULL_SLOTS], migrated: isLegacyPair };
+  }
+  return { slots: parsedLabels, migrated: false };
+}
+
 async function configureAutoPullAlarm(cfg = null) {
   try {
     if (!chrome.alarms) return;
-    let settings = cfg;
-    if (!settings) {
-      const store = await chrome.storage.local.get(['autoPullSettings']);
-      settings = {
-        enabled: true,
-        scheduleSlots: DEFAULT_AUTO_PULL_SLOTS,
-        scheduledDays: 3,
-        accountLabel: 'DRB',
-        days: 30,
-        ...(store?.autoPullSettings || {})
-      };
+    const store = await chrome.storage.local.get(['autoPullSettings']);
+    let settings = cfg || {
+      enabled: true,
+      scheduleSlots: DEFAULT_AUTO_PULL_SLOTS,
+      scheduledDays: 3,
+      accountLabel: 'DRB',
+      days: 30,
+      ...(store?.autoPullSettings || {})
+    };
+    const { slots, migrated } = normalizeAutoPullSlots(settings.scheduleSlots);
+    if (migrated && store?.autoPullSettings) {
+      settings = { ...settings, scheduleSlots: slots };
+      await chrome.storage.local.set({ autoPullSettings: settings });
     }
     await chrome.alarms.clear(AUTO_PULL_ALARM_NAME);
     const existing = (await chrome.alarms.getAll?.()) || [];
@@ -2570,14 +2604,9 @@ async function configureAutoPullAlarm(cfg = null) {
       }
     }
     if (settings.enabled !== false) {
-      const slots = Array.isArray(settings.scheduleSlots) && settings.scheduleSlots.length
-        ? settings.scheduleSlots
-        : DEFAULT_AUTO_PULL_SLOTS;
-      const seen = new Set();
       for (const rawSlot of slots) {
         const parsed = parseAutoPullSlot(rawSlot);
-        if (!parsed || seen.has(parsed.label)) continue;
-        seen.add(parsed.label);
+        if (!parsed) continue;
         const alarmName = `${AUTO_PULL_SLOT_PREFIX}${parsed.hh}${parsed.mm}`;
         const when = computeNextBkkSlotEpochMs(parsed.hour, parsed.minute);
         chrome.alarms.create(alarmName, { when });
